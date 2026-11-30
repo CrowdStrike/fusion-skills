@@ -548,6 +548,11 @@ unlink_repo_skills() {
 # present there, and Antigravity needs this repo symlinked in as its installed
 # plugin. Cursor's CLI binary is `agent` (also installed as `cursor-agent`; both are
 # the same executable).
+#
+# Cursor in -p mode never emits beforeSubmitPrompt, so the skill router never
+# writes its marker and neither router hook fires. Cursor runs exercise the skills
+# and the cross-plugin bridge, not routing, so a Cursor pass doesn't show that
+# routing works there (#121).
 ASSISTANTS=(
   "Claude Code|claude|--plugin-dir|-p %%PROMPT%% --no-session-persistence --plugin-dir $REPO --dangerously-skip-permissions --verbose --output-format stream-json"
   "Codex|codex|~/.agents/skills|exec %%PROMPT%% --ephemeral --skip-git-repo-check --json"
