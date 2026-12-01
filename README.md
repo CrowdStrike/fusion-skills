@@ -112,6 +112,13 @@ Repository-backed installs in Claude Code, Codex, Copilot CLI, and Cursor includ
 
 The `workflows` orchestrator is the entry point: you say what you want, and it routes to `authoring` (discover actions, write and validate YAML), `deployment` (import and release to a CID), and `execution` (trigger and monitor). Hooks observe prompts and tool I/O to keyword-match Fusion actions; no data leaves the session.
 
+> [!IMPORTANT]
+> **Cursor** doesn't always run plugin hooks, and it reports no error when it skips them ([#121](https://github.com/CrowdStrike/fusion-skills/issues/121)). When the routing hook (`beforeSubmitPrompt`) doesn't run, the tool-call reminder doesn't either, because it depends on what the routing hook detected. Routing then comes from the skill descriptions alone.
+>
+> - The IDE loads a plugin's hooks only when **Include Third-Party Plugins, Skills, and Other Configs** is on, including for Marketplace installs. Turn it on, or copy the entries from `hooks/hooks-cursor.json` into `~/.cursor/hooks.json` and change each `./hooks/...` command to an absolute path in the plugin's install folder. Refresh that copy when the plugin updates.
+> - The CLI (`agent`) never runs the routing hook in `-p` mode, even when your project `hooks.json` defines `beforeSubmitPrompt` too. In an interactive session, it runs only when your user or project `hooks.json` also defines `beforeSubmitPrompt`.
+> - Over ACP, only the cross-plugin bridge runs. The session-start and routing hooks don't fire.
+
 Local Codex installs made with skill symlinks, and other assistants that do not load bundled hooks, route from the skill descriptions instead.
 
 ## Skills
