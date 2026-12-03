@@ -141,6 +141,12 @@ ${RESULT_SCHEMA}
 Example:
 {\"workflow_name\":\"detection-enrichment-summary-run-RUN_NUMBER\",\"deploy_status\":\"${EXPECTED_STATUS}\",\"workflow_id\":\"${EXAMPLE_WF_ID}\",\"validation_status\":\"PASS\",\"actions\":[\"query-event\",\"http-request\",\"llm-completion\",\"send-email\"],\"trigger_type\":\"detection\",\"errors\":\"NONE\"}"
 
+# Load no user, project, or local settings. Otherwise each trial inherits the developer's
+# CLAUDE.md, installed plugins, hooks, and MCP servers, and results depend on whose machine ran them.
+# Auto-memory is off too: it is saved per working directory, so a trial would read notes an
+# earlier trial in the same directory left on this machine.
+ISOLATED=(--setting-sources "" --settings '{"autoMemoryEnabled":false}')
+
 # Build --plugin-dir flags (empty array = no plugin loaded)
 if [ "$NO_PLUGIN" = "1" ]; then
   PLUGIN_DIR_FLAGS=()
@@ -319,7 +325,7 @@ count_deploy_churn() {
   echo "$count"
 }
 check_api_health() {
-  env -u CLAUDECODE claude --no-session-persistence -p "Reply with OK" \
+  env -u CLAUDECODE claude --no-session-persistence "${ISOLATED[@]}" -p "Reply with OK" \
     --model haiku > /dev/null 2>&1
   return $?
 }
@@ -362,7 +368,7 @@ for i in $(seq 1 $RUNS); do
   # Use stream-json to capture tool calls for anti-pattern analysis.
   cd "$RUN_DIR"
   RUN_START=$(date +%s)
-  env -u CLAUDECODE claude --no-session-persistence -p "$RUN_PROMPT" \
+  env -u CLAUDECODE claude --no-session-persistence "${ISOLATED[@]}" -p "$RUN_PROMPT" \
     ${PLUGIN_DIR_FLAGS[@]+"${PLUGIN_DIR_FLAGS[@]}"} \
     --dangerously-skip-permissions \
     --model "${EVAL_MODEL:-opus}" \

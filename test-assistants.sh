@@ -37,6 +37,9 @@
 #   3. Gives each assistant exactly ONE source pointing at the working tree. For
 #      Antigravity, which only loads plugins from ~/.gemini/config/plugins/, that
 #      means moving the installed copy aside and symlinking this repo in its place
+#   4. Starts Claude Code with no user, project, or local settings, so it doesn't
+#      inherit your CLAUDE.md, other plugins, hooks, or MCP servers, and with
+#      auto-memory off, so it reads no notes saved by an earlier run
 #
 # The ~/.agents/skills stash/restore is delegated to scripts/skill-isolation.sh,
 # which is move-only (never deletes), glob-based (safe to run from a signal trap),
@@ -554,7 +557,7 @@ unlink_repo_skills() {
 # and the cross-plugin bridge, not routing, so a Cursor pass doesn't show that
 # routing works there (#121).
 ASSISTANTS=(
-  "Claude Code|claude|--plugin-dir|-p %%PROMPT%% --no-session-persistence --plugin-dir $REPO --dangerously-skip-permissions --verbose --output-format stream-json"
+  "Claude Code|claude|--plugin-dir|-p %%PROMPT%% --no-session-persistence --setting-sources= --settings {\"autoMemoryEnabled\":false} --plugin-dir $REPO --dangerously-skip-permissions --verbose --output-format stream-json"
   "Codex|codex|~/.agents/skills|exec %%PROMPT%% --ephemeral --skip-git-repo-check --json"
   "Copilot CLI|copilot|--plugin-dir|-p %%PROMPT%% --plugin-dir $REPO --allow-all --output-format json"
   "Cursor|agent|--plugin-dir|-p %%PROMPT%% --plugin-dir $REPO --force --trust --output-format stream-json"
