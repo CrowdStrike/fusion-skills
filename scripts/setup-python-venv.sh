@@ -3,7 +3,8 @@ set -euo pipefail
 
 # setup-python-venv.sh
 # Creates/updates the fusion-skills managed venv at ~/.cache/claude-code-fusion/venv.
-# uv-first (fast, can provision Python 3.13) with a `python -m venv` fallback.
+# uv-first (fast; uses the Python found on the system, never downloads one) with a
+# `python -m venv` fallback.
 # Idempotent: skips reinstall when requirements.txt is unchanged; rebuilds if the
 # venv's Python drifts out of the supported range. Installs from PyPI, or from
 # the package index in PIP_INDEX_URL (pip and uv) or UV_DEFAULT_INDEX (uv).
