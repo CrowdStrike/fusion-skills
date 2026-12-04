@@ -45,6 +45,7 @@ jobs:
       - name: Run scorecard parser tests
         run: |
           ./test-scorecard-parser.sh
+          ./test-verify-workflows.sh
           ./test-skill-scorecard.sh
           ./test-skill-isolation.sh
           ./test-agy-plugin-swap.sh
