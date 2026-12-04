@@ -58,7 +58,7 @@ def _name_taken(filename):
     """Return why ``filename`` can't be used as the probe name, or None if it's free."""
     try:
         taken = existing_lookup_names(filename)
-    except Exception as exc:  # pylint: disable=broad-exception-caught
+    except (RuntimeError, ConnectionError, OSError) as exc:
         return f"Could not check whether '{filename}' already exists: {exc}"
     if filename.lower() in {n.lower() for n in taken}:
         return (

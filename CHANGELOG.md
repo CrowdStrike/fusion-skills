@@ -8,10 +8,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
-- **`verify_lookup.py` no longer overwrites a lookup with the same name** — it probed under the local file's name and deleted that name afterward, so verifying `blocklist.csv` replaced and then removed an existing `blocklist.csv`. It now uploads a unique `verify-<id>-<file>` probe, and refuses a `--name` that already exists.
-- **`verify-workflows.sh` only acts on workflows it imported** — a definition with the same name already in the CID was treated as deployed, then executed, edited, and published by the browser phase. Each workflow is now imported as `<name> [verify-<id>]`, every phase acts on that copy's ID, and the copies are deleted at the end (pass `--keep` to leave them).
-- **`verify-workflows.sh` skip flags skip everything they promise** — `--skip-deploy` no longer runs the lookup upload and delete, and `--skip-execute` no longer starts the browser phase, which saved a credential and turned the workflow on.
-- **A failed `--lookup-dir` check fails `verify-workflows.sh`** — it was reported as `FAIL` but the run still exited 0.
 - **The NG-SIEM enrichment template now finds indicators** — it read `IpAddress`, `HostName`, and similar fields that NG-SIEM detection events rarely have, so it enriched nothing on most detections. Its query now reads the normalized fields (`source.ip`, `host.hostname`, `user.name`) and returns one row per detection.
 
 ## [1.4.0] - 2026-10-30
