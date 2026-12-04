@@ -19,11 +19,12 @@
 # trigger type: Signal/Scheduled/SubModel workflows are RENDER-TESTED (opened in
 # the console editor to confirm the graph draws with zero console errors — they
 # fire on real events and can't be triggered here), while On-demand workflows are
-# EXECUTED after configuring the VirusTotal credential (the part the API cannot
+# EXECUTED after selecting the existing VirusTotal credential (the part the API cannot
 # do). Opt out with --skip-browser (or SKIP_BROWSER=1); it is skipped
 # automatically when nothing is deployed (e.g. --skip-deploy), so CI stays
-# credential-free. The VirusTotal key is prompted for only when an On-demand
-# workflow will execute.
+# credential-free. The VirusTotal credential must already exist in the console
+# (create it once from an HTTP action's Authentication > Create new); the key
+# itself never passes through this script, the agent prompt, or its log.
 #
 # Each workflow is imported as a copy named '<name> [verify-<run id>]', and every
 # later phase acts on that copy's definition ID. A workflow already in the CID,
@@ -118,9 +119,9 @@ Usage: verify-workflows.sh [--dir PATH] [--skip-execute] [--skip-deploy]
                     Playwright MCP), routing by trigger type: Signal/Scheduled/
                     SubModel workflows are render-tested (graph draws with zero
                     console errors), On-demand workflows are executed after
-                    configuring the VirusTotal credential. Prompts for
-                    VIRUSTOTAL_API_KEY only when an On-demand workflow will
-                    execute; needs a console login. Skipped when nothing deployed.
+                    selecting a 'VirusTotal' credential that already exists
+                    in the console (create it there once; the key is never
+                    passed to this script). Needs a console login. Skipped when nothing deployed.
   --lookup-dir PATH Directory of lookup CSVs to verify end to end. Each is
                     uploaded, resolved via a CQL match() round-trip (a known
                     row must come back), then deleted. Needs NGSIEM read+write
@@ -564,7 +565,7 @@ fi
 #     zero console errors (the #62 "Can not create edge ... nonexistant source"
 #     failure). No credential, no execution — the render is the check, exactly as
 #     verify-apps render-tests Foundry workflows that need credentialed integrations.
-#   * On demand  -> EXECUTE: configure the VirusTotal credential (browser-only),
+#   * On demand  -> EXECUTE: select the existing VirusTotal credential (browser-only),
 #     publish, run the workflow, and confirm it succeeds.
 #
 # Driven by a nested `claude` agent using Playwright MCP (no pip dependency).
@@ -583,12 +584,11 @@ if [ "$BROWSER_VERIFY" = "1" ] && [ "$JSON_ONLY" != "1" ]; then
     if [ -z "$DEPLOYED_ONDEMAND" ] && [ -z "$DEPLOYED_RENDER" ]; then
       say "${YELLOW}Phase 2 (browser) skipped: no workflows deployed successfully.${RESET}"
     else
-      # Prompt for the VirusTotal key ONLY when an On-demand workflow will
-      # execute — Signal-only runs just render-test and never use a key.
-      if [ -n "$DEPLOYED_ONDEMAND" ] && [ -z "${VIRUSTOTAL_API_KEY:-}" ]; then
-        printf "%bVirusTotal API key not set (needed to execute On-demand workflows).%b\n" "$YELLOW" "$RESET" >&2
-        read -rsp "  Enter VirusTotal API key (input hidden): " VIRUSTOTAL_API_KEY
-        printf "\n" >&2
+      # The VirusTotal credential is created once in the console by a person,
+      # so the API key never reaches this script, the agent's prompt or
+      # arguments, or the stream-json log. The agent only selects it.
+      if [ -n "$DEPLOYED_ONDEMAND" ] && [ -n "${VIRUSTOTAL_API_KEY:-}" ]; then
+        say "${YELLOW}  VIRUSTOTAL_API_KEY is ignored: create a 'VirusTotal' credential in the console once, and Phase 2 selects it.${RESET}"
       fi
       # The browser opens a FRESH context with no saved SSO session, so the
       # login email field is EMPTY. Offer the agent the email to type so it can
@@ -644,22 +644,23 @@ ${ONDEMAND_LIST:-  (none)}
 
 These workflows will be EXECUTED by the harness over the API once you have
 configured their credential and published them — you do NOT execute them here.
-Your job is only the part the API cannot do: create the credential and publish.
+Your job is only the part the API cannot do: select the existing credential and publish.
 For EACH one:
 1. Open it, click 'Edit', click its 'Cloud HTTP Request' action node to open the Configure panel.
 2. In Authentication, open the dropdown ('Create new' / 'Use existing' / 'None').
-   - If a 'VirusTotal' configuration already exists under 'Use existing', reuse it — do NOT duplicate.
-   - Otherwise 'Create new': name 'VirusTotal', type 'API key', API secret key = the key below, location 'Header', header name 'x-apikey'.
-   - SAVING (Ember UI): a synthetic JS click on Save often fires no request. After filling the last field, click into it and press Tab to blur/validate; then focus the Save button and press Enter or Space (a real keyboard event). Confirm success by the panel closing OR a network POST OR the dropdown now showing 'VirusTotal' under 'Use existing'. If Save will not commit after 2 attempts, record configure=FAIL with a note; do not loop.
+   - Choose 'Use existing' and select the configuration named 'VirusTotal'.
+   - If no 'VirusTotal' configuration exists, do NOT choose 'Create new' and do NOT
+     enter any key. Record configure=FAIL with the note 'no VirusTotal credential in
+     the console; create one named VirusTotal, then rerun' and move on.
 3. 'Save draft', then 'Publish', then set workflow Status to On. Record configure=PASS once published.
 4. Do NOT execute the workflow — the harness runs it over the API and checks the result. Do NOT set Status back to Off (the API needs it On to run).
-$( [ -n "$DEPLOYED_ONDEMAND" ] && printf '\n## Credential\n- VirusTotal API key: %s  (Header '\''x-apikey'\'')\n' "${VIRUSTOTAL_API_KEY:-<none provided>}" )
 
 ## Output
 Respond with valid JSON. Each result reports the check that applied to that workflow:
 {\"results\":[{\"workflow\":\"NAME\",\"mode\":\"render|configure\",\"render\":\"PASS|FAIL|NA\",\"configure\":\"PASS|FAIL|NA\",\"verified\":true|false,\"notes\":\"...\"}]}
-A render-test workflow is verified=true iff render==PASS. A configure workflow is verified=true iff configure==PASS (credential saved and published)."
-      env -u CLAUDECODE claude --no-session-persistence -p "$BROWSER_PROMPT" \
+A render-test workflow is verified=true iff render==PASS. A configure workflow is verified=true iff configure==PASS (existing credential selected and published)."
+      # The agent has a shell, so keep the key out of its environment as well.
+      env -u CLAUDECODE -u VIRUSTOTAL_API_KEY claude --no-session-persistence -p "$BROWSER_PROMPT" \
         --dangerously-skip-permissions \
         --model "${VERIFY_MODEL:-opus}" \
         --verbose --output-format stream-json \
