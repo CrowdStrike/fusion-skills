@@ -92,6 +92,7 @@ RESULTS_PY="$SCRIPT_DIR/skills/execution/scripts/get_execution_results.py"
 RELEASE_PY="$SCRIPT_DIR/skills/deployment/scripts/release_workflow.py"
 DELETE_PY="$SCRIPT_DIR/skills/deployment/scripts/delete_workflow.py"
 VERIFY_LOOKUP_PY="$SCRIPT_DIR/skills/lookup-files/scripts/verify_lookup.py"
+VERIFY_COPY_PY="$SCRIPT_DIR/scripts/verify_copy.py"
 # Falcon cloud used to build the console URL for the Phase 2 browser step.
 CLEANUP_CLOUD="${FALCON_CLEANUP_CLOUD:-us-2}"
 
@@ -163,7 +164,7 @@ fi
 # Fail loudly (not per-workflow) if a helper script is missing — otherwise a
 # bad path would surface as every workflow "failing" validation, hiding the
 # real cause. Only the scripts a given run actually uses are required.
-REQUIRED_SCRIPTS=("$VALIDATE_PY")
+REQUIRED_SCRIPTS=("$VALIDATE_PY" "$VERIFY_COPY_PY")
 if [ "$SKIP_DEPLOY" != "1" ]; then
   REQUIRED_SCRIPTS+=("$IMPORT_PY")
 fi
@@ -220,16 +221,11 @@ say ""
 
 # ── Helpers ───────────────────────────────────────────────────────────────
 
-# Extract the workflow name from a YAML file's top-level `name:` key.
-# A single-quoted YAML scalar escapes a quote by doubling it, so undo that.
+# The workflow's top-level name, parsed by verify_copy.py as the importer reads
+# it, so the header, the report, and the deployed copy never disagree. Empty when
+# the file has no name (the caller falls back to the filename).
 extract_name() {
-  local raw
-  raw="$(sed -n -E 's/^name:[[:space:]]*(.+)/\1/p' "$1" 2>/dev/null | head -1 | sed -E 's/[[:space:]]+$//')"
-  case "$raw" in
-    \'*\') raw="${raw#\'}"; raw="${raw%\'}"; printf '%s' "${raw//\'\'/\'}" ;;
-    \"*\") raw="${raw#\"}"; printf '%s' "${raw%\"}" ;;
-    *) printf '%s' "$raw" ;;
-  esac
+  "$PYTHON" "$VERIFY_COPY_PY" --name "$1" 2>/dev/null
 }
 
 # Extract the trigger type from a workflow YAML's trigger block. Returns the
@@ -254,17 +250,6 @@ workflow_needs_credential() {
 VERIFY_RUN_ID="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 COPY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/verify-workflows-copies.XXXXXX")"
 trap 'rm -rf "$COPY_DIR"' EXIT
-
-# Write a copy of a workflow YAML whose top-level name is $2, and print its path.
-# YAML single-quoted scalars escape a quote by doubling it.
-write_verify_copy() {
-  local src="$1" name="$2" dest
-  dest="$COPY_DIR/$(basename "$src")"
-  awk -v n="'${name//\'/\'\'}'" '
-    !done && /^name:/ { print "name: " n; done = 1; next } { print }
-  ' "$src" > "$dest"
-  printf '%s' "$dest"
-}
 
 # Delete a deployed workflow by definition ID via the Workflows delete API.
 # Deleting by ID (not name) guarantees only this run's definition is removed,
@@ -344,10 +329,16 @@ for wf_file in "${YAML_FILES[@]}"; do
   else
     # Import a uniquely named copy and act only on the ID it returns. A
     # same-name definition already in the CID is someone's workflow, not proof
-    # that this YAML deployed. Validation ran on the original above; the
-    # duplicate check is moot for a unique name.
-    COPY_FILE="$(write_verify_copy "$wf_file" "$DEPLOYED_NAME")"
-    if DEPLOY_OUT="$("$PYTHON" "$IMPORT_PY" --skip-validate --skip-duplicate-check "$COPY_FILE" 2>&1)"; then
+    # that this YAML deployed. verify_copy.py parses the name with PyYAML, as the
+    # importer does, so the copy's name is exactly DEPLOYED_NAME. Validation ran
+    # on the original above; the duplicate check is moot for a unique name.
+    COPY_FILE="$COPY_DIR/$RUN-$WF_BASENAME"
+    if ! COPY_OUT="$("$PYTHON" "$VERIFY_COPY_PY" "$wf_file" "$COPY_FILE" " [verify-$VERIFY_RUN_ID]" 2>&1)"; then
+      D_STATUS="FAIL"
+      NOTES="${NOTES:+$NOTES; }deploy: could not make the verify copy: ${COPY_OUT#ERROR: }"
+      say "  deploy:    ${RED}FAIL${RESET} (${COPY_OUT#ERROR: })"
+    elif DEPLOYED_NAME="$(printf '%s\n' "$COPY_OUT" | sed -n 2p)" \
+         && DEPLOY_OUT="$("$PYTHON" "$IMPORT_PY" --skip-validate --skip-duplicate-check "$COPY_FILE" 2>&1)"; then
       DEF_ID="$(printf '%s\n' "$DEPLOY_OUT" | grep -oE 'ID: [0-9a-f]{32}' | head -1 | sed 's/ID: //')"
       [ -n "$DEF_ID" ] && CREATED_IDS="$CREATED_IDS$DEF_ID "
       D_STATUS="PASS"

@@ -44,6 +44,7 @@ jobs:
           ./test-validate.sh
       - name: Run scorecard parser tests
         run: |
+          source .venv/bin/activate
           ./test-scorecard-parser.sh
           ./test-verify-workflows.sh
           ./test-skill-scorecard.sh
