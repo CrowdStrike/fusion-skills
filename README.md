@@ -244,7 +244,7 @@ If the credentials are right but the self-test still reports "could not obtain t
 
 ### Stale action cache
 
-Action discovery caches results locally for an hour, separately for each set of credentials, so switching profiles or CIDs fetches that CID's catalog. If a newly shipped action type (e.g., a new native action) doesn't appear, refresh the cache:
+Action discovery caches one catalog locally for an hour and records which credentials filled it. Switching profiles or CIDs fetches the new CID's catalog and replaces the cache, so switching back fetches again. If a newly shipped action type (e.g., a new native action) doesn't appear, refresh the cache:
 
 ```bash
 python skills/authoring/scripts/action_search.py --clear-cache

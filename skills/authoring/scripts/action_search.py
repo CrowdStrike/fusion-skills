@@ -189,7 +189,8 @@ def _load_cache(progress=False):
             data = json.load(f)
         if data.get("owner") != _cache_owner():
             if progress:
-                print("  Local action cache belongs to other credentials — fetching this CID's catalog...")
+                print("  Local action cache belongs to other credentials — fetching this CID's catalog...",
+                      file=sys.stderr)
             return None
         return data["resources"]
     except (json.JSONDecodeError, KeyError, OSError, AttributeError):

@@ -254,7 +254,9 @@ class TestCacheIsScopedToCredentials:
 
         self._use_creds(monkeypatch, "client-b", "https://api.us-2.crowdstrike.com")
         assert action_search._load_cache(progress=True) is None
-        assert "belongs to other credentials" in capsys.readouterr().out
+        captured = capsys.readouterr()
+        assert "belongs to other credentials" in captured.err
+        assert captured.out == ""  # stdout stays clean for --json
 
     def test_cache_saved_for_other_cloud_is_a_miss(self, tmp_path, monkeypatch):
         monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
