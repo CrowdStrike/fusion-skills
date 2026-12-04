@@ -308,7 +308,7 @@ Runs the canonical prompt end-to-end: the skill authors a workflow, validates it
 ./verify-workflows.sh --skip-deploy   # validate only (no credentials)
 ```
 
-Two-phase verification that workflow YAML files actually work. Each workflow is imported as a copy named `<name> [verify-<id>]`, so a workflow already in your CID is never executed, edited, or deleted, and the copies are deleted at the end unless you pass `--keep`. Phase 1 (script-based) runs each workflow through validation, import, trigger, and monitoring using the fusion-skills Python scripts. Phase 2 (browser) drives the Falcon console to configure the VirusTotal credential, publish, and execute — the part the API cannot do — and runs by default, prompting for a console login. A workflow only passes if every phase that ran succeeds.
+Two-phase verification that workflow YAML files actually work. Each workflow is imported as a copy named `<name> [verify-<id>]`, so a workflow already in your CID is never executed, edited, or deleted, and the copies are deleted at the end unless you pass `--keep`. Phase 1 (script-based) runs each workflow through validation, import, trigger, and monitoring using the fusion-skills Python scripts. Phase 2 (browser) drives the Falcon console to select the VirusTotal credential, publish, and execute — the part the API cannot do — and runs by default, prompting for a console login. Create a credential named `VirusTotal` in the console once (an HTTP action's **Authentication** > **Create new**); the verifier never handles the key itself. A workflow only passes if every phase that ran succeeds.
 
 ### Multi-assistant smoke test
 
