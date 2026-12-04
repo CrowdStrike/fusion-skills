@@ -7,10 +7,14 @@
 # that calls the API runs through a stub (PYTHON=stub) that logs its arguments and
 # plays back canned answers; verify_copy.py, which only rewrites a local file, runs
 # for real. A stub `claude` stands in for the browser agent. No network.
-#
-# Run it under each bash you support, e.g. `/bin/bash test-verify-workflows.sh` on
-# macOS (bash 3.2): the script re-runs verify-workflows.sh with the same bash.
 set -uo pipefail
+
+# Maintainer tooling needs a current bash. macOS ships bash 3.2 (frozen in 2006,
+# and in range of Shellshock / CVE-2014-6271); install one with `brew install bash`.
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 3) )); then
+  echo "test-verify-workflows.sh needs bash 4.3+ (brew install bash)" >&2
+  exit 1
+fi
 
 REPO="$(cd "$(dirname "$0")" && pwd)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/verify-workflows.XXXXXX")"
@@ -36,7 +40,7 @@ cp "$REPO/verify-workflows.sh" "$WORK/"
 mkdir -p "$WORK/scripts" "$WORK/common"
 cp "$REPO/scripts/verify_copy.py" "$WORK/scripts/"
 cp -R "$REPO/common/scripts" "$WORK/common/"
-# The bash running this test, so verify-workflows.sh is exercised under it too.
+# Run verify-workflows.sh with the same bash as this test.
 BASH_UNDER_TEST="${BASH:-bash}"
 # verify_copy.py needs PyYAML. Use the interpreter that has it (CI's venv, or
 # REAL_PYTHON=...), and stop with a clear message rather than report false failures.
@@ -177,6 +181,15 @@ name_case "escaped double quotes" 'name: "Q \"x\""' 'Q "x"'
 printf 'name: >-\n  Folded\n  Name\ntrigger:\n  type: On demand\n' > "$WORK/wf/same.yaml"
 run --skip-browser
 check "block scalar: imported as one line" grep -qE "^name: Folded Name \[verify-[0-9a-f]+\]$" "$CALL_LOG.imported"
+
+echo "== bash older than 4.3 is refused with a hint =="
+if [ -x /bin/bash ] && (( $(/bin/bash -c 'echo $(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] ))') < 403 )); then
+  old_out="$(/bin/bash "$WORK/verify-workflows.sh" --dir "$WORK/wf" 2>&1)"; old_rc=$?
+  check "verify-workflows.sh exits non-zero" test "$old_rc" -ne 0
+  check "and says how to fix it" grep -q "needs bash 4.3+ (brew install bash)" <<<"$old_out"
+else
+  echo "  (skipped: no bash older than 4.3 at /bin/bash)"
+fi
 
 echo "== a YAML with no name fails deploy instead of importing unrenamed =="
 printf 'trigger:\n  type: On demand\n' > "$WORK/wf/same.yaml"

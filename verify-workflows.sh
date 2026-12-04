@@ -61,6 +61,13 @@
 #
 set -uo pipefail
 
+# Maintainer tooling needs a current bash. macOS ships bash 3.2 (frozen in 2006,
+# and in range of Shellshock / CVE-2014-6271); install one with `brew install bash`.
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 3) )); then
+  echo "verify-workflows.sh needs bash 4.3+ (brew install bash)" >&2
+  exit 1
+fi
+
 # ── Colors (disabled when stdout is not a TTY or in --json mode) ────────────
 if [ -t 1 ]; then
   GREEN=$'\033[0;32m'; RED=$'\033[0;31m'; YELLOW=$'\033[1;33m'

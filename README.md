@@ -282,7 +282,7 @@ pytest tests/ --cov=common/scripts --cov=skills --cov=scripts --cov-report=term-
 ./test-hooks.sh             # Unit-tests the skill router and cross-plugin bridge hooks
 ./test-validate.sh          # Validates SKILL.md frontmatter, Python syntax, and reference docs
 ./test-scorecard-parser.sh  # Unit-tests the verify-workflows.sh scorecard (status/PASS/FAIL parsing)
-./test-verify-workflows.sh  # Stubs every API call to check verify-workflows.sh only acts on what it imported (also run it with /bin/bash on macOS)
+./test-verify-workflows.sh  # Stubs every API call to check verify-workflows.sh only acts on what it imported
 ./test-skill-scorecard.sh   # Unit-tests the test-skill.sh scorecard (authoring anti-patterns + deploy-churn counting)
 ```
 
