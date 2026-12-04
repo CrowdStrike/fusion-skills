@@ -21,7 +21,6 @@ import sys
 import os
 import tempfile
 
-import yaml
 
 # Add the shared common/scripts directory (two levels up) to sys.path so the
 # auth module resolves no matter where this script is launched from.
@@ -34,6 +33,7 @@ sys.path.insert(
 )
 import _bootstrap  # pylint: disable=wrong-import-position
 _bootstrap.ensure_deps(__file__)  # re-exec via managed venv if deps are missing
+import yaml  # pylint: disable=wrong-import-position
 from auth import get_client  # pylint: disable=wrong-import-position
 
 # The validator lives in the sibling authoring skill. Add its scripts directory
