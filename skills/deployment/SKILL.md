@@ -187,7 +187,9 @@ definition ID; true in-place update via the PUT endpoint is not currently usable
 It exports the old definition before deleting it. If the new import then fails
 (a server-side error can follow a clean validation), it re-imports that export and
 prints `RESTORED previous version (new ID: …)`; if the restore fails too, it prints
-the path of the saved export.
+the path of the saved export. The same rollback covers a delete that fails partway
+through several same-name copies. A restored or re-imported definition has a new ID
+and is not enabled, so release it before it can run.
 
 Reaching for `python - <<EOF ... update_definition(...)` to patch the deployed
 copy is never step 2. It does not fix the source, so the next re-import
