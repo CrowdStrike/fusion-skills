@@ -18,6 +18,10 @@
             "type": "integer",
             "description": "Run number (1-based) when verifying multiple workflows"
           },
+          "trigger_type": {
+            "type": "string",
+            "description": "Trigger type read from the YAML (e.g. 'On demand', 'Signal'); empty when none is found"
+          },
           "validate": {
             "type": "string",
             "enum": ["PASS", "FAIL", "SKIP", "N/A"],
@@ -43,12 +47,42 @@
             "enum": ["PASS", "FAIL", "SKIP", "N/A"],
             "description": "Whether the deployed test workflow was deleted during cleanup"
           },
+          "browser_verify": {
+            "type": "string",
+            "enum": ["PASS", "FAIL"],
+            "description": "Phase 2 browser verdict (render-test or credential configure + publish); absent when Phase 2 did not run"
+          },
+          "deployed_name": {
+            "type": "string",
+            "description": "Name of the uniquely named copy this run imported ('<name> [verify-<id>]'); absent when nothing was deployed"
+          },
           "notes": {
             "type": "string",
             "description": "Any issues, warnings, timings, or observations during verification"
           }
         },
         "required": ["workflow_name", "run", "validate", "deploy", "execute", "results", "cleanup"],
+        "additionalProperties": false
+      }
+    },
+    "lookups": {
+      "type": "array",
+      "description": "Lookup-file match() round-trip results, present when --lookup-dir found CSVs",
+      "items": {
+        "type": "object",
+        "properties": {
+          "lookup": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["PASS", "FAIL"]
+          },
+          "notes": {
+            "type": "string"
+          }
+        },
+        "required": ["lookup", "status"],
         "additionalProperties": false
       }
     },
