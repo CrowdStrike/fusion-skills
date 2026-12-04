@@ -176,7 +176,7 @@ Available use cases:
 
 | Use case | Scenario |
 |----------|----------|
-| `detection-enrichment` | Enrich a detection's indicators with VirusTotal, then comment/tag the case or blocklist |
+| `detection-enrichment` | Enrich a detection's indicators with VirusTotal, then comment/tag the case or blocklist; block an IP across vendors |
 | `event-queries` | Run a schemaless CQL/FQL query against the event store inside a workflow |
 | `http-actions` | Call an external REST API inline with a Cloud HTTP Request (no Foundry app) |
 | `api-pagination` | Page through a large REST API result set inside a workflow |
