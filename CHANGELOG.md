@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Lookup and workflow verification no longer change your existing resources** — `verify_lookup.py` probes under a unique name instead of overwriting a lookup with the same name, and `verify-workflows.sh` imports `<name> [verify-<id>]` copies instead of running, editing, or publishing a workflow you already have. The copies are deleted afterward unless you pass `--keep`.
+- **`verify-workflows.sh` flags do what they say** — `--skip-deploy` makes no API calls, `--skip-execute` doesn't publish or turn on workflows, and a failed lookup check fails the run.
+- **`verify-workflows.sh` no longer handles the VirusTotal API key** — create a `VirusTotal` credential in the console once, and the browser step selects it.
+- **`import_workflows.py --replace` restores definitions it deleted if a later delete fails**, and says that the new definition has a new ID and needs releasing.
+- **`action_search.py --json` prints only JSON**, and `validate.py` and `import_workflows.py` set up their Python environment before needing PyYAML.
 - **The NG-SIEM enrichment template now finds indicators** — it read `IpAddress`, `HostName`, and similar fields that NG-SIEM detection events rarely have, so it enriched nothing on most detections. Its query now reads the normalized fields (`source.ip`, `host.hostname`, `user.name`) and returns one row per detection.
 
 ## [1.4.0] - 2026-10-30
