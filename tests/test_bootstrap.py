@@ -7,6 +7,11 @@ without actually replacing the process, by patching `find_spec` and `os.execv`.
 """
 
 import os
+import shutil
+import subprocess
+import sys
+
+import pytest
 
 import _bootstrap
 
@@ -67,3 +72,44 @@ def test_sets_guard_env_before_reexec(monkeypatch):
     monkeypatch.setattr(_bootstrap.sys, "argv", ["script.py"])
     _bootstrap.ensure_deps("/repo/script.py")
     assert os.environ.get(_bootstrap._GUARD_ENV) == "1"
+
+
+def test_reexecs_when_only_pyyaml_is_missing(monkeypatch):
+    """falconpy present but PyYAML missing still needs the managed venv."""
+    monkeypatch.setattr(_bootstrap, "find_spec", lambda name: None if name == "yaml" else object())
+    monkeypatch.setattr(_bootstrap.os.path, "exists", lambda _p: True)
+    monkeypatch.delenv(_bootstrap._GUARD_ENV, raising=False)
+    calls = []
+    monkeypatch.setattr(_bootstrap.os, "execv", lambda path, args: calls.append(args))
+    monkeypatch.setattr(_bootstrap.sys, "argv", ["script.py"])
+    _bootstrap.ensure_deps("/repo/script.py")
+    assert len(calls) == 1
+
+
+ENTRY_POINTS = [
+    os.path.join("skills", "authoring", "scripts", "validate.py"),
+    os.path.join("skills", "deployment", "scripts", "import_workflows.py"),
+    os.path.join("skills", "deployment", "scripts", "query_workflows.py"),
+]
+
+
+@pytest.mark.parametrize("script", ENTRY_POINTS, ids=os.path.basename)
+def test_entry_point_hands_off_before_importing_yaml(tmp_path, script):
+    """In an interpreter with no site-packages, the script must reach the
+    bootstrap (and so the wrapper) rather than die on `import yaml`."""
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    # Stand-in wrapper: proves the hand-off happened, with the original args.
+    wrapper_dir = tmp_path / "repo"
+    shutil.copytree(os.path.join(repo, "common"), wrapper_dir / "common")
+    shutil.copytree(os.path.join(repo, "skills"), wrapper_dir / "skills")
+    (wrapper_dir / "scripts").mkdir()
+    stub = wrapper_dir / "scripts" / "python.sh"
+    stub.write_text('#!/bin/sh\necho "handed off: $2"\n')
+    stub.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != _bootstrap._GUARD_ENV}
+    result = subprocess.run(
+        [sys.executable, "-S", "-I", str(wrapper_dir / script), "--help"],
+        capture_output=True, text=True, env=env, timeout=30, check=False,
+    )
+    assert "No module named 'yaml'" not in result.stderr
+    assert result.stdout.strip() == "handed off: --help"

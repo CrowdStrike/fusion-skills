@@ -7,14 +7,14 @@ launched with a bare ``python script.py`` — for example from a cloned repo in 
 mode, where the plugin hook never fired — using an interpreter that has no
 falconpy installed. That produces a ``ModuleNotFoundError`` at the first API call.
 
-``ensure_deps()`` makes the scripts resilient to how they are launched: if the
-marker dependency (``falconpy``) is missing from the current interpreter, it
+``ensure_deps()`` makes the scripts resilient to how they are launched: if a
+required dependency (``falconpy`` or ``yaml``) is missing from the current interpreter, it
 re-executes the script through ``scripts/python.sh``, which runs (and, on demand,
-builds) the managed venv. If falconpy is already importable — the normal case,
+builds) the managed venv. If both are already importable — the normal case,
 including when already running inside the venv — it does nothing.
 
 A guard environment variable prevents an infinite re-exec loop: if the managed
-venv itself lacks falconpy, the second run lets the import fail with its natural,
+venv itself lacks one, the second run lets the import fail with its natural,
 clear error rather than re-execing forever.
 """
 
@@ -23,13 +23,14 @@ import sys
 from importlib.util import find_spec
 
 # Set in the child environment before re-exec so a venv that is somehow still
-# missing falconpy fails naturally instead of looping.
+# missing a dependency fails naturally instead of looping.
 _GUARD_ENV = "FUSION_SKILLS_BOOTSTRAPPED"
 
-# Marker dependency. falconpy is the package a bare interpreter is most likely to
-# lack; pyyaml is usually present, and the venv provides both, so probing
-# falconpy alone is sufficient to decide whether we are in a capable environment.
-_MARKER_PACKAGE = "falconpy"
+# Dependencies an entry point needs before its own imports. A bare interpreter
+# can have either one without the other (pyyaml ships with many system Pythons;
+# falconpy rarely does), so both are probed. Entry points import yaml only
+# after ensure_deps() for the same reason.
+_REQUIRED_PACKAGES = ("falconpy", "yaml")
 
 
 def _python_sh_path():
@@ -43,7 +44,7 @@ def _python_sh_path():
 
 
 def ensure_deps(script_path):
-    """Re-exec through the managed venv if the marker dependency is missing.
+    """Re-exec through the managed venv if a required dependency is missing.
 
     Call this at the top of an entry-point script, after the ``sys.path`` insert
     that makes ``common/scripts`` importable and before importing ``auth``::
@@ -60,11 +61,11 @@ def ensure_deps(script_path):
         None. Either the current interpreter already has the dependency (returns
         normally) or the process is replaced via ``os.execv`` and does not return.
     """
-    if find_spec(_MARKER_PACKAGE) is not None:
-        return  # Dependency present — nothing to do.
+    if all(find_spec(name) is not None for name in _REQUIRED_PACKAGES):
+        return  # Dependencies present — nothing to do.
 
     if os.environ.get(_GUARD_ENV):
-        # Already re-exec'd once and falconpy is still missing. Let the import
+        # Already re-exec'd once and a dependency is still missing. Let the import
         # fail naturally with a clear error rather than looping.
         return
 
