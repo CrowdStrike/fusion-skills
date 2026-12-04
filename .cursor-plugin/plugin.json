@@ -1,7 +1,7 @@
 {
   "name": "crowdstrike-falcon-fusion",
   "displayName": "CrowdStrike Falcon Fusion",
-  "description": "Author, deploy, and run Falcon Fusion workflows with live action discovery, schema validation, and execution monitoring.",
+  "description": "Author, deploy, and run Falcon Fusion workflows with live action discovery, schema validation, and execution monitoring. On first use, installs its Python dependencies (FalconPy, PyYAML) from PyPI, or PIP_INDEX_URL, into a venv at ~/.cache/claude-code-fusion/venv.",
   "version": "1.4.0",
   "author": {
     "name": "CrowdStrike"
