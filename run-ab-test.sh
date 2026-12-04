@@ -77,7 +77,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
-AB_RESULTS_DIR="/tmp/fusion-skill-ab"
+# Override with FUSION_AB_RESULTS_DIR to keep results apart (test-ab-red-failure.sh does).
+AB_RESULTS_DIR="${FUSION_AB_RESULTS_DIR:-/tmp/fusion-skill-ab}"
 RED_DIR="$AB_RESULTS_DIR/red-runs"
 GREEN_DIR="$AB_RESULTS_DIR/green-runs"
 BASELINE_JSON="$AB_RESULTS_DIR/baseline.json"
@@ -353,14 +354,24 @@ elif [ "$NO_SKILL" = "1" ]; then
   echo "  Running 1 baseline test with ${BASELINE_TIMEOUT}s timeout..."
   echo ""
 
-  # Run with timeout (macOS compatible: background + kill).
+  # Run with timeout (macOS compatible: background + kill). A crash or a timeout
+  # kill leaves no usable baseline, so stop here rather than run GREEN against
+  # whatever baseline.json an earlier run left behind.
   "$TEST_SKILL" --save "$BASELINE_JSON" --runs 1 --dir "$RED_DIR" --no-plugin --skip-plugin-manage "${EXTRA_TEST_FLAGS[@]+"${EXTRA_TEST_FLAGS[@]}"}" &
   TEST_PID=$!
   ( sleep "$BASELINE_TIMEOUT" && kill "$TEST_PID" 2>/dev/null && echo "" && echo "  Baseline timed out after ${BASELINE_TIMEOUT}s" ) &
   TIMER_PID=$!
-  wait "$TEST_PID" 2>/dev/null || true
+  RED_RC=0
+  wait "$TEST_PID" 2>/dev/null || RED_RC=$?
   kill "$TIMER_PID" 2>/dev/null || true
   wait "$TIMER_PID" 2>/dev/null || true
+  if [ "$RED_RC" -ne 0 ]; then
+    rm -f "$BASELINE_JSON" "$BASELINE_SHA_FILE"
+    echo ""
+    echo "  RED phase failed (exit $RED_RC), so there is no baseline to compare against."
+    echo "  Skipping GREEN. Fix the failure above, or raise --timeout, and re-run."
+    exit 1
+  fi
 
 else
   echo "========================================="
