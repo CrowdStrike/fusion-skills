@@ -214,19 +214,30 @@ mkdir -p "$BASE_DIR"
 # Returns "input_tokens output_tokens" on stdout. Input includes cache reads and
 # cache writes.
 #
-# The session's final "result" event carries the true totals. Per-message usage
-# is NOT safe to sum: a message with several content blocks is streamed as
-# several assistant events that repeat the same usage, and their output_tokens
-# is a partial count taken at message start (single digits). Without a result
-# event (a killed or timed-out run), fall back to one usage per message ID.
+# Result events carry the true totals. Per-message usage is NOT safe to sum: a
+# message with several content blocks is streamed as several assistant events
+# that repeat the same usage, and their output_tokens is a partial count taken at
+# message start (single digits).
+#
+# A session can end with more than one result event (a short follow-up turn
+# after the main answer), and each event's usage covers only its own part. The
+# last event's modelUsage covers the whole session across every model, the same
+# span as its total_cost_usd, so tokens and cost agree. Without modelUsage, sum
+# usage across every result event. Without any result event (a killed or
+# timed-out run), fall back to one usage per message ID.
 get_tokens() {
   local log_file="$1"
   [ -f "$log_file" ] || { echo "0 0"; return; }
   jq -rs '
     def total(u): [u.input_tokens, u.cache_creation_input_tokens, u.cache_read_input_tokens]
       | map(. // 0) | add;
-    (map(select(.type=="result" and .usage)) | last) as $r
-    | if $r then "\(total($r.usage)) \($r.usage.output_tokens // 0)"
+    (map(select(.type=="result")) | last | .modelUsage // null) as $m
+    | (map(select(.type=="result" and .usage)) | map(.usage)) as $r
+    | if ($m | type) == "object" and ($m | length) > 0 then
+        ($m | [.[]]) as $models
+        | "\($models | map([.inputTokens, .cacheCreationInputTokens, .cacheReadInputTokens] | map(. // 0) | add) | add) \($models | map(.outputTokens // 0) | add)"
+      elif ($r | length) > 0 then
+        "\($r | map(total(.)) | add) \($r | map(.output_tokens // 0) | add)"
       else (map(select(.type=="assistant" and .message.usage))
             | group_by(.message.id) | map(last.message.usage)) as $u
         | "\($u | map(total(.)) | add // 0) \($u | map(.output_tokens // 0) | add // 0)"
