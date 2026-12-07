@@ -39,39 +39,11 @@ from auth import get_ngsiem_client  # pylint: disable=wrong-import-position
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from create_lookup import create_lookup  # pylint: disable=wrong-import-position
 from delete_lookup import delete_lookup  # pylint: disable=wrong-import-position
-from list_lookups import search_lookups  # pylint: disable=wrong-import-position
 
 
-def existing_lookup_names(name):
-    """Return the names of lookup files whose name contains ``name``.
-
-    The FQL ``~`` filter is a substring match, so callers compare the exact
-    name themselves.
-    """
-    return {
-        item if isinstance(item, str) else item.get("name", "")
-        for item in search_lookups(name, search_domain="all")
-    }
-
-
-def _name_taken(filename):
-    """Return why ``filename`` can't be used as the probe name, or None if it's free."""
-    try:
-        taken = existing_lookup_names(filename)
-    except (RuntimeError, ConnectionError, OSError) as exc:
-        return f"Could not check whether '{filename}' already exists: {exc}"
-    if filename.lower() in {n.lower() for n in taken}:
-        return (
-            f"A lookup file named '{filename}' already exists. Verification "
-            "would overwrite and then delete it. Omit --name to probe under a "
-            "unique name."
-        )
-    return None
-
-
-def unique_probe_name(file_path):
-    """A remote name no existing lookup can have, e.g. verify-1a2b3c4d-blocklist.csv."""
-    return f"verify-{uuid.uuid4().hex[:8]}-{os.path.basename(file_path)}"
+def unique_probe_name(basename):
+    """Isolate the probe from existing lookups, even when --name is supplied."""
+    return f"verify-{uuid.uuid4().hex}-{os.path.basename(basename)}"
 
 # Fix Windows console encoding
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -156,26 +128,16 @@ def run_match_query(client, query, timeout=60):
     return False, [], f"query did not complete within {timeout}s"
 
 
-def verify_lookup(file_path, filename=None, column=None, keep=False, timeout=60,
-                  check_existing=True):
-    """Upload, verify via match(), and (unless keep) delete a lookup file.
+def verify_lookup(file_path, filename=None, column=None, keep=False, timeout=60):
+    """Verify a CSV with a fresh probe name; filename is only a basename hint."""
+    return _verify_probe(file_path, unique_probe_name(filename or file_path), column, keep, timeout)
 
-    Returns (success, message). success is True only when the known probe value
-    is returned by a match() query against the uploaded file.
-    """
+
+def _verify_probe(file_path, filename, column, keep, timeout):
+    """Upload, match, and clean up the same generated name."""
     probe_column, probe_value = read_probe_row(file_path, column)
     if probe_column is None:
         return False, "Could not read a probe value from the CSV (needs a header and one data row)"
-
-    # Uploading a name that already exists silently overwrites it, and cleanup
-    # would then delete it. Probe under a unique name by default, and refuse an
-    # explicit name that is already taken.
-    if filename is None:
-        filename = unique_probe_name(file_path)
-    elif check_existing:
-        taken_msg = _name_taken(filename)
-        if taken_msg:
-            return False, taken_msg
 
     ok, msg = create_lookup(file_path, filename=filename)
     if not ok:
@@ -212,8 +174,7 @@ def main():
     )
     parser.add_argument(
         "--name", "-n", metavar="FILENAME",
-        help="Remote filename for the probe (default: a unique verify-<id>-<file> name). "
-             "Refused if a lookup with this name already exists"
+        help="Basename for the probe (default: local filename). The remote name always has a unique verify-<id>- prefix"
     )
     parser.add_argument(
         "--column", "-c", metavar="COLUMN",
@@ -242,11 +203,8 @@ def main():
         sys.exit(1)
 
     # Generate the unique name here so the JSON report can name the probe file.
-    remote_name = args.name or unique_probe_name(args.file)
-    success, message = verify_lookup(
-        args.file, filename=remote_name, column=args.column,
-        keep=args.keep, timeout=args.timeout, check_existing=bool(args.name),
-    )
+    remote_name = unique_probe_name(args.name or args.file)
+    success, message = _verify_probe(args.file, remote_name, args.column, args.keep, args.timeout)
 
     if args.json:
         print(json.dumps({

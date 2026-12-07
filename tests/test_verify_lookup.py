@@ -109,10 +109,6 @@ class TestRunMatchQuery:
 class TestVerifyLookup:
     """End-to-end orchestration with create/delete/search mocked."""
 
-    @pytest.fixture(autouse=True)
-    def _no_existing_lookups(self, monkeypatch):
-        monkeypatch.setattr(verify_lookup, "existing_lookup_names", lambda name: set())
-
     def test_success_matched_row(self, tmp_path, monkeypatch, fake_credentials):
         f = tmp_path / "l.csv"
         f.write_text("ip,category\n1.2.3.4,c2\n")
@@ -126,7 +122,8 @@ class TestVerifyLookup:
         assert ok is True
         assert "Verified" in msg
         # Probe file is cleaned up by default.
-        assert deleted["name"] == "l.csv"
+        assert deleted["name"].startswith("verify-")
+        assert deleted["name"].endswith("-l.csv")
 
     def test_upload_failure_short_circuits(self, tmp_path, monkeypatch, fake_credentials):
         f = tmp_path / "l.csv"
@@ -209,9 +206,8 @@ class TestProbeNameSafety:
     """The probe never overwrites, and so never deletes, an existing lookup."""
 
     @staticmethod
-    def _wire(monkeypatch, existing=()):
+    def _wire(monkeypatch):
         uploaded, deleted = [], []
-        monkeypatch.setattr(verify_lookup, "existing_lookup_names", lambda name: set(existing))
         monkeypatch.setattr(verify_lookup, "create_lookup",
                             lambda path, filename=None, **k: uploaded.append(filename) or (True, "ok"))
         monkeypatch.setattr(verify_lookup, "delete_lookup",
@@ -223,7 +219,7 @@ class TestProbeNameSafety:
     def test_default_name_is_unique_and_not_the_local_basename(self, tmp_path, monkeypatch, fake_credentials):
         f = tmp_path / "blocklist.csv"
         f.write_text("ip\n1.2.3.4\n")
-        uploaded, deleted = self._wire(monkeypatch, existing={"blocklist.csv"})
+        uploaded, deleted = self._wire(monkeypatch)
         ok, _msg = verify_lookup.verify_lookup(str(f))
         assert ok is True
         assert uploaded[0] != "blocklist.csv"
@@ -238,49 +234,13 @@ class TestProbeNameSafety:
         verify_lookup.verify_lookup(str(f))
         assert uploaded[0] != uploaded[1]
 
-    def test_explicit_name_that_exists_is_refused_without_upload_or_delete(self, tmp_path, monkeypatch, fake_credentials):
+    def test_explicit_name_is_only_a_basename_hint(self, tmp_path, monkeypatch, fake_credentials):
         f = tmp_path / "blocklist.csv"
         f.write_text("ip\n1.2.3.4\n")
-        uploaded, deleted = self._wire(monkeypatch, existing={"prod.csv"})
-        ok, msg = verify_lookup.verify_lookup(str(f), filename="prod.csv")
-        assert ok is False
-        assert "already exists" in msg and "prod.csv" in msg
-        assert uploaded == [] and deleted == []
-
-    def test_explicit_name_match_ignores_case(self, tmp_path, monkeypatch, fake_credentials):
-        f = tmp_path / "blocklist.csv"
-        f.write_text("ip\n1.2.3.4\n")
-        uploaded, _deleted = self._wire(monkeypatch, existing={"Prod.CSV"})
-        ok, _msg = verify_lookup.verify_lookup(str(f), filename="prod.csv")
-        assert ok is False
-        assert uploaded == []
-
-    def test_explicit_name_that_is_free_is_used_as_given(self, tmp_path, monkeypatch, fake_credentials):
-        f = tmp_path / "blocklist.csv"
-        f.write_text("ip\n1.2.3.4\n")
-        uploaded, deleted = self._wire(monkeypatch, existing={"other.csv"})
-        ok, _msg = verify_lookup.verify_lookup(str(f), filename="probe.csv")
-        assert ok is True
-        assert uploaded == ["probe.csv"] and deleted == ["probe.csv"]
-
-    def test_existence_check_failure_is_refused(self, tmp_path, monkeypatch, fake_credentials):
-        f = tmp_path / "blocklist.csv"
-        f.write_text("ip\n1.2.3.4\n")
-        uploaded, _deleted = self._wire(monkeypatch)
-
-        def boom(name):
-            raise RuntimeError("403 forbidden")
-        monkeypatch.setattr(verify_lookup, "existing_lookup_names", boom)
-        ok, msg = verify_lookup.verify_lookup(str(f), filename="probe.csv")
-        assert ok is False
-        assert "403 forbidden" in msg
-        assert uploaded == []
-
-
-class TestExistingLookupNames:
-    """Exact-name existence check over the FQL substring search."""
-
-    def test_returns_string_and_dict_entries(self, monkeypatch):
-        monkeypatch.setattr(verify_lookup, "search_lookups",
-                            lambda term, search_domain="all": ["a.csv", {"name": "b.csv"}])
-        assert verify_lookup.existing_lookup_names("x") == {"a.csv", "b.csv"}
+        uploaded, deleted = self._wire(monkeypatch)
+        for _ in range(2):
+            ok, _msg = verify_lookup.verify_lookup(str(f), filename="prod.csv")
+            assert ok is True
+        assert len(set(uploaded)) == 2
+        assert all(name.startswith("verify-") and name.endswith("-prod.csv") for name in uploaded)
+        assert deleted == uploaded

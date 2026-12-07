@@ -70,7 +70,12 @@ case "$script" in
     # Record the name the importer would read: parsed, not the raw line.
     "$REAL_PYTHON" -c 'import sys, yaml; print("name: " + yaml.safe_load(open(sys.argv[1]))["name"])' \
       "$yaml" >> "$CALL_LOG.imported"
-    echo "  OK: imported (ID: 0123456789abcdef0123456789abcdef)" ;;
+    echo "  OK: imported (ID: 0123456789abcdef0123456789abcdef)" >&2
+    case "${STUB_IMPORT:-ok}" in
+      missing) echo '[]' ;;
+      multiple) echo '[{"status":"IMPORTED","definition_id":"0123456789abcdef0123456789abcdef"},{"status":"IMPORTED","definition_id":"ffffffffffffffffffffffffffffffff"}]' ;;
+      *) echo '[{"status":"IMPORTED","definition_id":"0123456789abcdef0123456789abcdef"}]' ;;
+    esac ;;
   query_workflows.py)
     echo '{"duplicates":[{"name":"Same","existing_id":"ffffffffffffffffffffffffffffffff"}]}' ;;
   trigger_workflow.py) echo "Execution ID: exec-1" ;;
@@ -113,6 +118,14 @@ check "never touches the pre-existing definition's ID" not grep -q "ffffffffffff
 check "imports under a unique verify name" grep -qE "^name: Same \[verify-[0-9a-f]+\]$" "$CALL_LOG.imported"
 check "deletes its own copy by default" grep -q "^delete_workflow.py --id 0123456789abcdef0123456789abcdef" "$CALL_LOG"
 check "report keeps the YAML's own name" grep -q '"workflow_name": "Same"' "$WORK/wf/verify-workflows.json"
+
+echo "== ambiguous or missing import results cannot authorize API actions =="
+for mode in missing multiple; do
+  STUB_IMPORT="$mode" run --skip-browser
+  check "$mode results fail deploy" report_has '.workflows[0].deploy == "FAIL"'
+  check "$mode results never release, trigger, or delete" \
+    not grep -qE '^(release|trigger|delete)_workflow.py' "$CALL_LOG"
+done
 
 echo "== --keep leaves the imported copy in place =="
 run --skip-browser --keep

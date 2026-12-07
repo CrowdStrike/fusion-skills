@@ -1,5 +1,6 @@
 """Tests for verify_copy.py, which renames the copy verify-workflows.sh imports."""
 
+import json
 import subprocess
 import sys
 
@@ -24,10 +25,11 @@ def _rename(tmp_path, text, suffix=" [verify-ab12]"):
     ("name: C:\\temp\\new\ntrigger: {}\n", "C:\\temp\\new"),
     ("name: \"X\"  # a note\ntrigger: {}\n", "X"),
     ("name: >-\n  Folded\n  Name\ntrigger: {}\n", "Folded Name"),
+    ("name: |-\n  Two\n  Lines\ntrigger: {}\n", "Two\nLines"),
     ("# header\ntrigger: {}\nname: Last\n", "Last"),
     ("name: Café ✓\ntrigger: {}\n", "Café ✓"),
 ], ids=["plain", "single-quote", "escaped-double", "backslashes", "comment",
-        "block-scalar", "name-not-first", "unicode"])
+        "block-scalar", "literal-scalar", "name-not-first", "unicode"])
 def test_copy_parses_to_original_name_plus_suffix(tmp_path, text, original):
     name, new_name, out = _rename(tmp_path, text)
     assert name == original
@@ -75,7 +77,7 @@ def test_cli_prints_both_names_and_writes_copy(tmp_path, monkeypatch, capsys):
     dest = tmp_path / "copy.yaml"
     code, out, _ = _main(monkeypatch, capsys, str(src), str(dest), " [verify-1]")
     assert code == 0
-    assert out == "Bob's\nBob's [verify-1]\n"
+    assert json.loads(out) == {"name": "Bob's", "deployed_name": "Bob's [verify-1]"}
     assert yaml.safe_load(dest.read_text(encoding="utf-8"))["name"] == "Bob's [verify-1]"
 
 

@@ -344,15 +344,27 @@ for wf_file in "${YAML_FILES[@]}"; do
       D_STATUS="FAIL"
       NOTES="${NOTES:+$NOTES; }deploy: could not make the verify copy: ${COPY_OUT#ERROR: }"
       say "  deploy:    ${RED}FAIL${RESET} (${COPY_OUT#ERROR: })"
-    elif DEPLOYED_NAME="$(printf '%s\n' "$COPY_OUT" | sed -n 2p)" \
-         && DEPLOY_OUT="$("$PYTHON" "$IMPORT_PY" --skip-validate --skip-duplicate-check "$COPY_FILE" 2>&1)"; then
-      DEF_ID="$(printf '%s\n' "$DEPLOY_OUT" | grep -oE 'ID: [0-9a-f]{32}' | head -1 | sed 's/ID: //')"
-      [ -n "$DEF_ID" ] && CREATED_IDS="$CREATED_IDS$DEF_ID "
-      D_STATUS="PASS"
-      say "  deploy:    ${GREEN}PASS${RESET} (as '$DEPLOYED_NAME', ID: ${DEF_ID:-unknown})"
+    elif DEPLOYED_NAME="$(jq -er '.deployed_name | strings | select(length > 0)' <<<"$COPY_OUT")" \
+         && DEPLOY_OUT="$("$PYTHON" "$IMPORT_PY" --json --skip-validate --skip-duplicate-check "$COPY_FILE" 2>"$COPY_DIR/import.log")"; then
+      if DEF_ID="$(jq -ers '
+        select(length == 1) | .[0] | arrays | select(length == 1)
+        | .[0] | select(.status == "IMPORTED") | .definition_id | strings
+        | select(test("^[0-9a-f]{32}$") and length == 32)
+      ' <<<"$DEPLOY_OUT" 2>/dev/null)"; then
+        # Preserve a trailing newline in the YAML name in the report as well.
+        WF_NAME="$(jq -jr '.name + "\u0001"' <<<"$COPY_OUT")"
+        WF_NAME="${WF_NAME%$'\001'}"
+        CREATED_IDS="$CREATED_IDS$DEF_ID "
+        D_STATUS="PASS"
+        say "  deploy:    ${GREEN}PASS${RESET} (as '$DEPLOYED_NAME', ID: $DEF_ID)"
+      else
+        D_STATUS="FAIL"
+        NOTES="${NOTES:+$NOTES; }deploy: importer did not return one valid definition ID"
+        say "  deploy:    ${RED}FAIL${RESET} (invalid import result)"
+      fi
     else
       D_STATUS="FAIL"
-      FIRST_ERR="$(printf '%s\n' "$DEPLOY_OUT" | grep -m1 -iE 'FAILED|error' | sed 's/^[[:space:]]*//')"
+      FIRST_ERR="$(grep -m1 -iE 'FAILED|error' "$COPY_DIR/import.log" 2>/dev/null | sed 's/^[[:space:]]*//')"
       NOTES="${NOTES:+$NOTES; }deploy: ${FIRST_ERR:-import failed}"
       say "  deploy:    ${RED}FAIL${RESET}"
     fi

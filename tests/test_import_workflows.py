@@ -1,6 +1,7 @@
 """Tests for import_workflows.py — input expansion, name extraction,
 duplicate checking, single-file import, and the main import flow."""
 
+import json
 from unittest.mock import MagicMock
 
 import pytest
@@ -458,6 +459,19 @@ class TestImportSingleFile:
 
 class TestMain:
     """Test the CLI main flow end-to-end with mocks."""
+
+    def test_json_stdout_is_separate_from_human_diagnostics(self, tmp_path, monkeypatch, capsys):
+        f = tmp_path / "sample.yaml"
+        f.write_text("name: Example\n")
+        mock_client = MagicMock()
+        mock_client.import_definition.return_value = {"body": {"resources": [{"id": "new_id"}]}}
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        monkeypatch.setattr("sys.argv", ["import_workflows.py", "--json", "--skip-validate",
+                                       "--skip-duplicate-check", str(f)])
+        import_workflows.main()
+        out = capsys.readouterr()
+        assert json.loads(out.out) == [{"file": "sample.yaml", "status": "IMPORTED", "definition_id": "new_id"}]
+        assert "Imported" in out.err
 
     def test_no_files_exits_1(self, monkeypatch, capsys):
         monkeypatch.setattr("sys.argv", ["import_workflows.py", "/nope/*.yaml"])

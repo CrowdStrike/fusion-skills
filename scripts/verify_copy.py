@@ -11,7 +11,7 @@ Usage:
     python verify_copy.py SOURCE DEST SUFFIX   # write the copy
     python verify_copy.py --name SOURCE        # print the name only
 
-Writing a copy prints the original name, then the new name, one per line.
+Writing a copy prints a JSON object containing both names.
 """
 
 import json
@@ -75,11 +75,14 @@ def main():
         print("Usage: verify_copy.py SOURCE DEST SUFFIX | --name SOURCE", file=sys.stderr)
         sys.exit(2)
     try:
-        names = [read_name(args[1])] if args[0] == "--name" else write_copy(*args)
+        if args[0] == "--name":
+            print(read_name(args[1]))
+        else:
+            original, deployed = write_copy(*args)
+            print(json.dumps({"name": original, "deployed_name": deployed}))
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
-    print("\n".join(names))
 
 
 if __name__ == "__main__":
