@@ -71,11 +71,11 @@ Two things to tell the user before they deploy it:
 - **It runs in dry-run mode by default.** It logs what it would block until its `enable_preventive_actions` variable is set to `true`. Recommend a dry run first, since blocking can affect production systems and users.
 - **Each integration needs a configuration in the CrowdStrike Store first.** An integration with no configuration when the playbook is deployed doesn't get its actions created.
 
-Its trigger is On demand, so a detection workflow can call it for each destination IP (see SubModel in `../skills/authoring/references/trigger-types.md`). A detection's severity describes the detection, not each IP in it, and `DestinationIPs` often includes resolvers, CDNs, SaaS endpoints, and internal hosts. So gate every IP, not the detection, before calling the playbook with prevention on:
+The playbook uses an On demand trigger. Once it is released, discover its published `on_demand_workflow` action with `action_search.py` and inspect the action's input schema. Treat `enable_preventive_actions` as a playbook setting unless that schema explicitly exposes it as an input. A detection's severity describes the detection, not each IP in it, and `DestinationIPs` often includes resolvers, CDNs, SaaS endpoints, and internal hosts. So gate every IP, not the detection, before calling the playbook with prevention on:
 
 1. **Check the IP itself.** Enrich it (the VirusTotal pattern above) and block only when its own verdict is malicious.
 2. **Skip protected destinations.** Skip private and reserved addresses, and match the IP against an allowlist lookup of the exact addresses of your resolvers, gateways, and critical SaaS (see `lookup-enrichment.md`). Never block an IP that matches.
-3. **Have a person approve, or leave the playbook in dry-run.** Route each remaining IP through an approval step (see `human-in-the-loop-containment.md`) before calling the playbook with `enable_preventive_actions` set to `true`. Without an approval step, keep the dry-run default and only log what would be blocked.
+3. **Have a person approve, or leave the playbook in dry-run.** Route each remaining IP through an approval step (see `human-in-the-loop-containment.md`) before calling a prevention-enabled playbook. Without an approval step, keep the dry-run default and only log what would be blocked.
 
 ## When to Route Elsewhere
 
