@@ -6,10 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
-### Added
-
-- **Multi-vendor IP blocking points to the Comprehensive Block IP playbook** — the detection enrichment use case now sends "block this IP everywhere" requests to the Content Library's playbook, which covers 11 security integrations, and says it runs in dry-run mode until `enable_preventive_actions` is `true` and needs a CrowdStrike Store configuration for each integration. Calling it from a detection workflow now checks each IP's own verdict and an allowlist, and needs a person's approval before blocking.
-
 ### Fixed
 
 - **The NG-SIEM enrichment template now finds indicators** — it read `IpAddress`, `HostName`, and similar fields that NG-SIEM detection events rarely have, so it enriched nothing on most detections. Its query now reads the normalized fields (`source.ip`, `host.hostname`, `user.name`) and returns one row per detection.
