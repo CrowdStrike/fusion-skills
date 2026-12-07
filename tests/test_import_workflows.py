@@ -295,7 +295,7 @@ class TestImportSingleFile:
 
     def test_replace_restores_old_definition_when_import_fails(self, tmp_path, monkeypatch, capsys):
         """If the import fails after the delete, re-import the exported backup so
-        the CID never ends up with neither version."""
+        the previous version can be recovered."""
         f = tmp_path / "wf.yaml"
         f.write_text("name: My Workflow\n")
         existing = {"my workflow": [{"id": "old_id", "name": "My Workflow"}]}
@@ -319,6 +319,7 @@ class TestImportSingleFile:
         assert status == "IMPORT FAILED"
         assert wf_id is None
         assert imported[1] == "name: My Workflow\n# backup of old_id\n"
+        assert existing["my workflow"] == [{"id": "restored_id", "name": "My Workflow"}]
         out = capsys.readouterr().out
         assert "RESTORED previous version" in out and "new ID: restored_id" in out
 
@@ -404,6 +405,15 @@ class TestImportSingleFile:
         assert imported == ["name: My Workflow\n# backup of old_1\n"]
         out = capsys.readouterr().out
         assert "RESTORED previous version" in out and "new ID: restored_1" in out
+        next_file = tmp_path / "next.yaml"
+        next_file.write_text("name: My Workflow\n")
+        exported = []
+        monkeypatch.setattr(import_workflows, "export_definition",
+                            lambda wf_id: exported.append(wf_id) or "name: My Workflow\n")
+        mock_client.delete_definitions.side_effect = None
+        mock_client.delete_definitions.return_value = {"body": {"resources": [], "errors": []}}
+        import_workflows._import_single_file(str(next_file), existing, skip_validate=True, replace=True)
+        assert exported == ["old_2", "restored_1"]
 
     def test_replace_partial_delete_keeps_backup_when_restore_fails(self, tmp_path, monkeypatch, capsys):
         f = tmp_path / "wf.yaml"
@@ -420,6 +430,7 @@ class TestImportSingleFile:
             "status_code": 500, "body": {"resources": [], "errors": [{"message": "boom"}]}}
         monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
         import_workflows._import_single_file(str(f), existing, skip_validate=True, replace=True)
+        assert existing["my workflow"] == [{"id": "old_2", "name": "My Workflow"}]
         out = capsys.readouterr().out
         backup_path = out.split("backup saved at ", 1)[1].split()[0]
         with open(backup_path, encoding="utf-8") as fh:

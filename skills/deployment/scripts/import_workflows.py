@@ -206,10 +206,9 @@ def _import_single_file(fp, existing_names, skip_validate, replace=False):
             # ONE definition per name instead of a renamed copy per retry.
             # Export each one first: validation can pass and the import still
             # fail server-side, and the backup is how we put the old one back.
-            backups = _delete_for_replace(wf_name, exact)
+            backups = _delete_for_replace(wf_name, exact, existing_names)
             if backups is None:
                 return basename, "REPLACE FAILED", None
-            existing_names.pop(wf_name.lower(), None)
         elif dups:
             for d in dups:
                 print(f"    DUPLICATE: '{d.get('name', '?')}' already exists (ID: {d.get('id', '?')})")
@@ -236,16 +235,18 @@ def _import_single_file(fp, existing_names, skip_validate, replace=False):
             # Later files in the same batch must see this name as taken.
             existing_names.setdefault(wf_name.lower(), []).append({"id": wf_id, "name": wf_name})
         return basename, "IMPORTED", wf_id
-    _report_import_failure(msg, backups)
+    _report_import_failure(msg)
+    if backups:
+        _restore_backups(wf_name, backups, existing_names)
     return basename, "IMPORT FAILED", None
 
 
-def _delete_for_replace(wf_name, exact):
+def _delete_for_replace(wf_name, exact, existing_names):
     """Back up, then delete, every definition --replace is replacing.
 
     Returns [(old_id, export), ...] for the deleted definitions, or None if the
-    replace can't go ahead. A failed delete restores the copies already deleted,
-    so the CID never ends up with fewer definitions than it started with.
+    replace can't go ahead. On a partial delete, attempt to restore the deleted
+    copies and keep any export whose restore fails for manual recovery.
     """
     exports = _backup_definitions(exact)
     if exports is None:
@@ -257,23 +258,33 @@ def _delete_for_replace(wf_name, exact):
         ok, msg = delete_definition_by_id(dup_id)
         if not ok:
             print(f"    REPLACE FAILED: could not delete existing definition: {msg}")
-            for old_id, backup in backups:
-                _restore_backup(backup, old_id)
+            _restore_backups(wf_name, backups, existing_names)
             return None
+        remaining = [item for item in existing_names[wf_name.lower()] if item.get("id") != dup_id]
+        if remaining:
+            existing_names[wf_name.lower()] = remaining
+        else:
+            existing_names.pop(wf_name.lower())
         backups.append((dup_id, export))
     return backups
 
 
-def _report_import_failure(msg, backups):
-    """Explain a failed import and restore anything --replace deleted."""
+def _report_import_failure(msg):
+    """Explain a failed import."""
     print(f"    IMPORT FAILED: {msg}")
     # A 500 is server-side and not fixable by editing the YAML or reimporting.
     # Say so explicitly so the caller stops instead of looping.
     if "500" in msg or "Internal Server Error" in msg:
         print("    This is a server-side error, not a YAML problem. Do not retry "
               "or edit the workflow — report the trace_id and stop.")
+
+
+def _restore_backups(wf_name, backups, existing_names):
+    """Restore deleted definitions and index the IDs returned by the API."""
     for old_id, backup in backups:
-        _restore_backup(backup, old_id)
+        restored_id = _restore_backup(backup, old_id)
+        if restored_id:
+            existing_names.setdefault(wf_name.lower(), []).append({"id": restored_id, "name": wf_name})
 
 
 def _backup_definitions(defs):
@@ -296,7 +307,7 @@ def _backup_definitions(defs):
 def _restore_backup(backup_yaml, old_id):
     """Re-import an exported definition that --replace deleted. The restored
     copy gets a new ID and is not enabled. If the restore fails too, keep the
-    export on disk."""
+    export on disk. Return the new ID, or None if restoration failed."""
     with tempfile.NamedTemporaryFile(
         "w", suffix=".yaml", prefix="fusion-replace-backup-", delete=False, encoding="utf-8"
     ) as fh:
@@ -307,8 +318,9 @@ def _restore_backup(backup_yaml, old_id):
         os.remove(path)
         print(f"    RESTORED previous version (new ID: {wf_id}, was {old_id}). It is "
               "not enabled; release it with release_workflow.py if it was running.")
-    else:
-        print(f"    RESTORE FAILED: {msg} — backup saved at {path}")
+        return wf_id
+    print(f"    RESTORE FAILED: {msg} — backup saved at {path}")
+    return None
 
 
 def _print_summary(results):
