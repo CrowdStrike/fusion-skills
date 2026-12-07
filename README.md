@@ -306,9 +306,10 @@ Runs the canonical prompt end-to-end: the skill authors a workflow, validates it
 ./verify-workflows.sh                 # full run: script phase + browser phase
 ./verify-workflows.sh --skip-browser  # script phase only (API, no browser)
 ./verify-workflows.sh --skip-deploy   # validate only (no credentials)
+./verify-workflows.sh --use-virustotal # opt in to verifying a trusted VirusTotal workflow
 ```
 
-Two-phase verification that workflow YAML files actually work. Each workflow is imported as a copy named `<name> [verify-<id>]`, so a workflow already in your CID is never executed, edited, or deleted, and the copies are deleted at the end unless you pass `--keep`. Phase 1 (script-based) runs each workflow through validation, import, trigger, and monitoring using the fusion-skills Python scripts. Phase 2 (browser) drives the Falcon console to select the VirusTotal credential, publish, and execute — the part the API cannot do — and runs by default, prompting for a console login. Create a credential named `VirusTotal` in the console once (an HTTP action's **Authentication** > **Create new**); the verifier never handles the key itself. A workflow only passes if every phase that ran succeeds.
+The verifier imports a temporary copy named `<name> [verify-<id>]` and deletes it unless you pass `--keep`. Phase 1 validates and imports the YAML, then runs eligible On-demand workflows via the API. Phase 2 opens event-driven workflows in the Falcon console to check that the editor renders. For an On-demand workflow with one HTTP GET to `https://www.virustotal.com/api/v3/`, `--use-virustotal` also lets Phase 2 select an existing credential named `VirusTotal` and publish the copy. The API run waits for successful configuration; other credentialed workflows need manual verification. The verifier never handles the key itself. Review all workflow actions before running verification: temporary definitions do not sandbox what the actions can do.
 
 ### Multi-assistant smoke test
 

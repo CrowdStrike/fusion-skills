@@ -95,6 +95,13 @@ cat > "$WORK/bin/claude" <<'STUB'
 echo "claude $*" >> "$CALL_LOG"
 printf '%s' "$*" > "$CALL_LOG.prompt"
 env > "$CALL_LOG.env"
+if [ "${STUB_BROWSER:-missing}" != missing ]; then
+  name="$(sed -n 's/^name: //p' "$CALL_LOG.imported" | head -1)"
+  mode="${STUB_BROWSER}"
+  jq -cn --arg name "$name" --arg mode "$mode" \
+    '{results:[{workflow:$name,mode:$mode,configure:"PASS",verified:true}]}' |
+    jq -cRs '{type:"assistant",message:{content:[{type:"text",text:.}]}}'
+fi
 STUB
 chmod +x "$WORK/bin/claude"
 
@@ -185,15 +192,43 @@ trigger:
   type: On demand
 actions:
   call:
-    id: Inline.HTTPRequest
+    class: Inline.HTTPRequest
+    properties:
+      http_transaction:
+        request_http_method: GET
+        request_url: https://www.virustotal.com/api/v3/ip_addresses/192.0.2.5
 YAML
 run
+check "credential selection requires explicit opt-in" test ! -s "$CALL_LOG.prompt"
+run --use-virustotal
 check "browser agent ran for the On-demand workflow" test -s "$CALL_LOG.prompt"
 check "key is absent from the prompt, arguments, and logs" \
   not grep -q "vt-secret-key-123" "$CALL_LOG.prompt" "$CALL_LOG" "$WORK/wf/verify-browser.log" "$WORK/out.log"
 check "key is absent from the agent's environment" not grep -q "vt-secret-key-123" "$CALL_LOG.env"
 check "agent is told to select the existing credential" grep -q "Use existing" "$CALL_LOG.prompt"
 check "agent is never told to create a credential" not grep -qiE "create the credential|Create new':" "$CALL_LOG.prompt"
+check "without a verdict the verifier never runs the workflow" not grep -q "^trigger_workflow.py" "$CALL_LOG"
+STUB_BROWSER=render run --use-virustotal
+check "a render verdict cannot authorize execution" not grep -q "^trigger_workflow.py" "$CALL_LOG"
+STUB_BROWSER=configure run --use-virustotal
+check "a successful matching configuration permits execution" grep -q "^trigger_workflow.py" "$CALL_LOG"
+check "the configured probe passes" report_has '.workflows[0].results == "PASS"'
+
+echo "== non-VirusTotal requests are never passed to the credential agent =="
+for destination in 'https://api.example.org/api/v3/example' 'https://${data.host}/api/v3/example'; do
+  "$REAL_PYTHON" -c '
+import sys
+from pathlib import Path
+import yaml
+path = Path(sys.argv[1])
+workflow = yaml.safe_load(path.read_text())
+workflow["actions"]["call"]["properties"]["http_transaction"]["request_url"] = sys.argv[2]
+path.write_text(yaml.safe_dump(workflow))
+' "$WORK/wf/same.yaml" "$destination"
+  run --use-virustotal
+  check "$destination is outside the credential flow" test ! -s "$CALL_LOG.prompt"
+  check "unsupported workflow is not run" not grep -q '^trigger_workflow.py' "$CALL_LOG"
+done
 
 echo "== unusual names reach the importer exactly as written =="
 # Each case: the YAML name line, then the name a YAML parser reads from it.

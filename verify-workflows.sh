@@ -19,14 +19,15 @@
 # trigger type: Signal/Scheduled/SubModel workflows are RENDER-TESTED (opened in
 # the console editor to confirm the graph draws with zero console errors — they
 # fire on real events and can't be triggered here), while On-demand workflows are
-# EXECUTED after selecting the existing VirusTotal credential (the part the API cannot
-# do). Opt out with --skip-browser (or SKIP_BROWSER=1); it is skipped
+# EXECUTED after selecting the existing VirusTotal credential only for an
+# eligible probe with --use-virustotal. Opt out with --skip-browser (or
+# SKIP_BROWSER=1); browser verification is skipped
 # automatically when nothing is deployed (e.g. --skip-deploy), so CI stays
 # credential-free. The VirusTotal credential must already exist in the console
 # (create it once from an HTTP action's Authentication > Create new); the key
 # itself never passes through this script, the agent prompt, or its log.
 #
-# Each workflow is imported as a copy named '<name> [verify-<run id>]', and every
+# Each workflow is imported as a copy named '<name> [verify-<id>]', and every
 # later phase acts on that copy's definition ID. A workflow already in the CID,
 # even one with the same name, is never executed, edited, published, or deleted.
 # Cleanup deletes the copies through the Workflows delete API (delete_workflow.py
@@ -88,6 +89,7 @@ JSON_ONLY=0
 # Browser verification (Phase 2) runs by default, like foundry-skills. Opt out
 # with --skip-browser or SKIP_BROWSER=1.
 BROWSER_VERIFY=$( [ "${SKIP_BROWSER:-0}" = "1" ] && echo 0 || echo 1 )
+USE_VIRUSTOTAL=0
 TIMEOUT=60
 PYTHON="${PYTHON:-python3}"
 # Optional directory of lookup CSVs to verify end to end via CQL match().
@@ -107,7 +109,7 @@ CLEANUP_CLOUD="${FALCON_CLEANUP_CLOUD:-us-2}"
 usage() {
   cat <<'EOF'
 Usage: verify-workflows.sh [--dir PATH] [--skip-execute] [--skip-deploy]
-                           [--skip-browser] [--lookup-dir PATH]
+                           [--skip-browser] [--use-virustotal] [--lookup-dir PATH]
                            [--keep] [--json] [--timeout N]
 
   --dir PATH        Directory of workflow YAML files to verify
@@ -118,10 +120,11 @@ Usage: verify-workflows.sh [--dir PATH] [--skip-execute] [--skip-deploy]
                     Phase 2 drives the Falcon console (nested `claude` +
                     Playwright MCP), routing by trigger type: Signal/Scheduled/
                     SubModel workflows are render-tested (graph draws with zero
-                    console errors), On-demand workflows are executed after
-                    selecting a 'VirusTotal' credential that already exists
-                    in the console (create it there once; the key is never
-                    passed to this script). Needs a console login. Skipped when nothing deployed.
+                    console errors). Needs a console login. Skipped when nothing deployed.
+  --use-virustotal  Allow Phase 2 to select the existing 'VirusTotal' credential
+                    for trusted On-demand workflows with a single HTTP GET to
+                    https://www.virustotal.com/api/v3/. Review all actions before
+                    enabling this option; execution is not sandboxed.
   --lookup-dir PATH Directory of lookup CSVs to verify end to end. Each is
                     uploaded, resolved via a CQL match() round-trip (a known
                     row must come back), then deleted. Needs NGSIEM read+write
@@ -144,6 +147,7 @@ while [[ $# -gt 0 ]]; do
     --keep)        DO_CLEANUP=0; shift ;;
     --json)        JSON_ONLY=1; shift ;;
     --skip-browser) BROWSER_VERIFY=0; shift ;;
+    --use-virustotal) USE_VIRUSTOTAL=1; shift ;;
     --lookup-dir)  LOOKUP_DIR="$2"; shift 2 ;;
     --timeout)     TIMEOUT="$2"; shift 2 ;;
     -h|--help)     usage; exit 0 ;;
@@ -305,7 +309,8 @@ for wf_file in "${YAML_FILES[@]}"; do
   WF_NAME="$(extract_name "$wf_file")"
   [ -z "$WF_NAME" ] && WF_NAME="${WF_BASENAME%.*}"
   WF_TRIGGER_TYPE="$(extract_trigger_type "$wf_file")"
-  DEPLOYED_NAME="$WF_NAME [verify-$VERIFY_RUN_ID]"
+  COPY_TAG="$(printf '%s%04x' "$VERIFY_RUN_ID" "$RUN")"
+  DEPLOYED_NAME="$WF_NAME [verify-$COPY_TAG]"
 
   # Default every step to N/A, then set as we go.
   V_STATUS="N/A"; D_STATUS="N/A"; E_STATUS="N/A"; R_STATUS="N/A"; C_STATUS="N/A"
@@ -341,7 +346,7 @@ for wf_file in "${YAML_FILES[@]}"; do
     # importer does, so the copy's name is exactly DEPLOYED_NAME. Validation ran
     # on the original above; the duplicate check is moot for a unique name.
     COPY_FILE="$COPY_DIR/$RUN-$WF_BASENAME"
-    if ! COPY_OUT="$("$PYTHON" "$VERIFY_COPY_PY" "$wf_file" "$COPY_FILE" " [verify-$VERIFY_RUN_ID]" 2>&1)"; then
+    if ! COPY_OUT="$("$PYTHON" "$VERIFY_COPY_PY" "$wf_file" "$COPY_FILE" " [verify-$COPY_TAG]" 2>&1)"; then
       D_STATUS="FAIL"
       NOTES="${NOTES:+$NOTES; }deploy: could not make the verify copy: ${COPY_OUT#ERROR: }"
       say "  deploy:    ${RED}FAIL${RESET} (${COPY_OUT#ERROR: })"
@@ -391,13 +396,18 @@ for wf_file in "${YAML_FILES[@]}"; do
     E_STATUS="SKIP"
     NOTES="${NOTES:+$NOTES; }execute: no definition ID captured"
     say "  execute:   ${YELLOW}SKIP${RESET} (no definition ID)"
-  elif workflow_needs_credential "$wf_file"; then
-    # On-demand but uses a credentialed action (HTTP / config_id). It can't be
-    # executed until Phase 2 configures the credential in the console, so defer
-    # the API execute+results to the post-browser step. Recorded PENDING here.
-    E_STATUS="PENDING"
-    DEFERRED_EXEC+=("${RUN}|${WF_NAME}|${DEF_ID}")
-    say "  execute:   ${YELLOW}DEFERRED${RESET} (needs a credential — will execute after Phase 2)"
+  elif workflow_needs_credential "$COPY_FILE"; then
+    if [ "$BROWSER_WILL_RUN" = "1" ] && [ "$USE_VIRUSTOTAL" = "1" ] \
+       && [[ ! "$DEPLOYED_NAME" =~ [[:cntrl:]] ]] \
+       && "$PYTHON" "$VERIFY_COPY_PY" --is-virustotal-probe "$COPY_FILE"; then
+      E_STATUS="PENDING"
+      DEFERRED_EXEC+=("${RUN}|${WF_NAME}|${DEF_ID}")
+      say "  execute:   ${YELLOW}DEFERRED${RESET} (will run only after successful VirusTotal configuration)"
+    else
+      E_STATUS="SKIP"
+      NOTES="${NOTES:+$NOTES; }execute: credentialed workflow requires manual verification or an eligible --use-virustotal run"
+      say "  execute:   ${YELLOW}SKIP${RESET} (credential not configured)"
+    fi
   elif created_by_run "$DEF_ID" && ! RELEASE_OUT="$("$PYTHON" "$RELEASE_PY" --id "$DEF_ID" 2>&1)"; then
     # An imported definition is disabled, and the execute API refuses to run a
     # disabled definition, so release (enable) what this run imported. A reused
@@ -565,8 +575,7 @@ fi
 #     zero console errors (the #62 "Can not create edge ... nonexistant source"
 #     failure). No credential, no execution — the render is the check, exactly as
 #     verify-apps render-tests Foundry workflows that need credentialed integrations.
-#   * On demand  -> EXECUTE: select the existing VirusTotal credential (browser-only),
-#     publish, run the workflow, and confirm it succeeds.
+#   * Eligible --use-virustotal On demand -> select the existing credential and publish.
 #
 # Driven by a nested `claude` agent using Playwright MCP (no pip dependency).
 # See skills/deployment/references/console-verification.md for the procedure.
@@ -574,13 +583,13 @@ if [ "$BROWSER_VERIFY" = "1" ] && [ "$JSON_ONLY" != "1" ]; then
   if ! command -v claude >/dev/null 2>&1; then
     say "${YELLOW}Phase 2 (browser) skipped: 'claude' CLI not found.${RESET}"
   else
-    # Split deployed workflows by trigger type. On-demand ones execute (and need
-    # the VT credential); everything else is render-tested.
+    # Only explicitly eligible, deferred entries receive the credential.
     # The console agent works on this run's copies, found by their unique names.
     DEPLOYED_ONDEMAND="$(printf '%s' "$WORKFLOWS_JSON" \
-      | jq -r '.[] | select(.deploy == "PASS" and .trigger_type == "On demand" and .deployed_name) | .deployed_name')"
+      | jq -r '.[] | select(.execute == "PENDING") | .deployed_name')"
     DEPLOYED_RENDER="$(printf '%s' "$WORKFLOWS_JSON" \
-      | jq -r '.[] | select(.deploy == "PASS" and .trigger_type != "On demand" and .deployed_name) | .deployed_name')"
+      | jq -r '.[] | select(.deploy == "PASS" and .trigger_type != "On demand" and .deployed_name)
+                   | .deployed_name | select(test("[[:cntrl:]]") | not)')"
     if [ -z "$DEPLOYED_ONDEMAND" ] && [ -z "$DEPLOYED_RENDER" ]; then
       say "${YELLOW}Phase 2 (browser) skipped: no workflows deployed successfully.${RESET}"
     else
@@ -646,7 +655,11 @@ These workflows will be EXECUTED by the harness over the API once you have
 configured their credential and published them — you do NOT execute them here.
 Your job is only the part the API cannot do: select the existing credential and publish.
 For EACH one:
-1. Open it, click 'Edit', click its 'Cloud HTTP Request' action node to open the Configure panel.
+1. Open the exact named verify copy, click 'Edit', and locate its single Cloud HTTP Request.
+   Before changing anything, confirm it uses GET and the URL starts literally with
+   https://www.virustotal.com/api/v3/ (no expression in the scheme or host).
+   If the copy, action, method, or URL does not match, do not attach a credential
+   or publish. Record configure=FAIL and move on.
 2. In Authentication, open the dropdown ('Create new' / 'Use existing' / 'None').
    - Choose 'Use existing' and select the configuration named 'VirusTotal'.
    - If no 'VirusTotal' configuration exists, do NOT choose 'Create new' and do NOT
@@ -683,8 +696,12 @@ A render-test workflow is verified=true iff render==PASS. A configure workflow i
         [ -z "$wf" ] && continue
         verdict="FAIL"; vnote="browser verify produced no parseable result"
         if [ -n "$BROWSER_JSON" ]; then
-          v="$(printf '%s' "$BROWSER_JSON" | jq -r --arg w "$wf" \
-               '.results[]? | select(.workflow == $w) | (if .verified == true then "PASS" else "FAIL" end)' 2>/dev/null | head -1)"
+          mode=render
+          if grep -Fxq -- "$wf" <<<"$DEPLOYED_ONDEMAND"; then mode=configure; fi
+          v="$(printf '%s' "$BROWSER_JSON" | jq -r --arg w "$wf" --arg m "$mode" \
+               '[.results[]? | select(.workflow == $w)] |
+                if length == 1 and .[0].mode == $m and .[0][$m] == "PASS" and .[0].verified == true
+                then "PASS" else "FAIL" end' 2>/dev/null)"
           n="$(printf '%s' "$BROWSER_JSON" | jq -r --arg w "$wf" \
                '.results[]? | select(.workflow == $w) | .notes // ""' 2>/dev/null | head -1)"
           [ -n "$v" ] && verdict="$v"
@@ -707,11 +724,7 @@ A render-test workflow is verified=true iff render==PASS. A configure workflow i
 fi
 
 # ── Post-Phase-2: execute the deferred credential-gated On-demand workflows ──
-# These are On-demand workflows that use an HTTP/config_id action; their
-# credential now exists (configured in Phase 2), so the API can execute them
-# and determine success deterministically — no browser needed for the run
-# itself. Skipped when the browser phase did not run (the credential wouldn't
-# exist) or nothing was deferred.
+# Execute only workflows with a matching successful configuration verdict.
 if [ "${#DEFERRED_EXEC[@]}" -gt 0 ]; then
   if [ "$BROWSER_VERIFY" != "1" ] || [ "$JSON_ONLY" = "1" ]; then
     say "${YELLOW}  ${#DEFERRED_EXEC[@]} credential-gated workflow(s) not executed (browser phase did not run to configure the credential).${RESET}"
@@ -731,7 +744,11 @@ if [ "${#DEFERRED_EXEC[@]}" -gt 0 ]; then
       # input validation before any action runs, so --autofill fills every
       # required param the workflow declares (email-type fields get LOGIN_EMAIL;
       # ip/domain/hash/etc. get schema-valid indicator values).
-      if EXEC_OUT="$("$PYTHON" "$TRIGGER_PY" --id "$D_ID" --autofill ${LOGIN_EMAIL:+--email "$LOGIN_EMAIL"} --wait --timeout "$TIMEOUT" 2>&1)"; then
+      if ! created_by_run "$D_ID" || ! jq -e --argjson run "$D_RUN" \
+           'any(.[]; .run == $run and .browser_verify == "PASS")' <<<"$WORKFLOWS_JSON" >/dev/null; then
+        D_NOTE="execute: VirusTotal configuration was not confirmed"
+        say "  execute:   ${RED}FAIL${RESET} ($D_NAME — $D_NOTE)"
+      elif EXEC_OUT="$("$PYTHON" "$TRIGGER_PY" --id "$D_ID" --autofill ${LOGIN_EMAIL:+--email "$LOGIN_EMAIL"} --wait --timeout "$TIMEOUT" 2>&1)"; then
         EXEC_ID="$(printf '%s\n' "$EXEC_OUT" | grep -oE 'Execution ID: .+' | head -1 | sed 's/Execution ID: //' | tr -d '[:space:]')"
         D_EXEC="PASS"
         if [ -n "$EXEC_ID" ] && RESULT_OUT="$("$PYTHON" "$RESULTS_PY" --execution-id "$EXEC_ID" --json 2>&1)"; then

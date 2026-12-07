@@ -68,19 +68,58 @@ def write_copy(source, dest, suffix):
     return name, new_name
 
 
+def is_virustotal_probe(source):
+    """Allow credential selection only for a single, unambiguous VirusTotal GET."""
+    with open(source, encoding="utf-8") as fh:
+        workflow = yaml.safe_load(fh)
+    if not isinstance(workflow, dict):
+        return False
+    trigger = workflow.get("trigger")
+    actions = workflow.get("actions")
+    if not isinstance(trigger, dict) or trigger.get("type") != "On demand" or not isinstance(actions, dict):
+        return False
+    http_actions = []
+    for action in actions.values():
+        if not isinstance(action, dict):
+            return False
+        properties = action.get("properties")
+        tx = properties.get("http_transaction") if isinstance(properties, dict) else None
+        if tx is not None or action.get("class") == "Inline.HTTPRequest" or (
+            action.get("id") == "1ba474f407d9228fc8fa02cdce8ae8ef"
+        ):
+            http_actions.append((action, tx))
+    if len(http_actions) != 1:
+        return False
+    action, tx = http_actions[0]
+    if action.get("class") != "Inline.HTTPRequest" or not isinstance(tx, dict):
+        return False
+    url = tx.get("request_url")
+    return (
+        tx.get("request_http_method") == "GET"
+        and not tx.get("request_headers")
+        and isinstance(url, str)
+        and url.startswith("https://www.virustotal.com/api/v3/")
+        and not any(ord(char) < 32 or ord(char) == 127 or char == "\\" for char in url)
+    )
+
+
 def main():
     """CLI entry point used by verify-workflows.sh."""
     args = sys.argv[1:]
-    if not (len(args) == 3 or (len(args) == 2 and args[0] == "--name")):
-        print("Usage: verify_copy.py SOURCE DEST SUFFIX | --name SOURCE", file=sys.stderr)
+    if not (len(args) == 3 or (len(args) == 2 and args[0] in ("--name", "--is-virustotal-probe"))):
+        print("Usage: verify_copy.py SOURCE DEST SUFFIX | --name SOURCE | --is-virustotal-probe SOURCE",
+              file=sys.stderr)
         sys.exit(2)
     try:
         if args[0] == "--name":
             print(read_name(args[1]))
+        elif args[0] == "--is-virustotal-probe":
+            if not is_virustotal_probe(args[1]):
+                sys.exit(1)
         else:
             original, deployed = write_copy(*args)
             print(json.dumps({"name": original, "deployed_name": deployed}))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, yaml.YAMLError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
 
