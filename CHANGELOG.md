@@ -8,7 +8,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
-- **Action search no longer reuses another CID's cached catalog** — `action_search.py` kept one catalog cache no matter which credentials filled it, so after switching profiles a search could return actions from the previous CID, including Store plugin and app actions that don't exist in the new one. Each cache now records which credentials filled it, and a run with different ones refetches.
 - **The NG-SIEM enrichment template now finds indicators** — it read `IpAddress`, `HostName`, and similar fields that NG-SIEM detection events rarely have, so it enriched nothing on most detections. Its query now reads the normalized fields (`source.ip`, `host.hostname`, `user.name`) and returns one row per detection.
 
 ## [1.4.0] - 2026-10-30
