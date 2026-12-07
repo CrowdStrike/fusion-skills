@@ -282,8 +282,8 @@ pytest tests/ --cov=common/scripts --cov=skills --cov=scripts --cov-report=term-
 ./test-hooks.sh             # Unit-tests the skill router and cross-plugin bridge hooks
 ./test-validate.sh          # Validates SKILL.md frontmatter, Python syntax, and reference docs
 ./test-scorecard-parser.sh  # Unit-tests the verify-workflows.sh scorecard (status/PASS/FAIL parsing)
-./test-ab-red-failure.sh    # Stubs test-skill.sh to check run-ab-test.sh stops when the --no-skill baseline run fails
 ./test-skill-scorecard.sh   # Unit-tests the test-skill.sh scorecard (authoring anti-patterns + deploy-churn counting)
+./test-ab-red-failure.sh    # Stubs test-skill.sh to check run-ab-test.sh stops when the --no-skill baseline run fails
 ```
 
 Run these after any hook, skill, or script change. They're fast and need no credentials.
