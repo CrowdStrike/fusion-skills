@@ -335,6 +335,43 @@ NO_MODEL_USAGE_LOG="$TMP_DIR/no-model-usage.log"
 } > "$NO_MODEL_USAGE_LOG"
 assert_eq "without modelUsage, every result event's usage is summed" "110 5" "$(get_tokens "$NO_MODEL_USAGE_LOG")"
 
+# Run the A/B driver with a stub harness to check the actual cache decision.
+AB_REPO="$TMP_DIR/ab-repo"
+AB_RESULTS="$TMP_DIR/ab-results"
+mkdir -p "$AB_REPO"/{skills,common,hooks,use-cases,.claude-plugin} "$AB_RESULTS"
+cp "$(dirname "$0")/run-ab-test.sh" "$AB_REPO/"
+touch "$AB_REPO"/{skills,common,hooks,use-cases}/.keep "$AB_REPO/.claude-plugin/plugin.json"
+cat > "$AB_REPO/test-skill.sh" <<'STUB'
+#!/usr/bin/env bash
+if [[ " $* " == *" --baseline "* ]]; then
+  echo GREEN >> "$AB_CALLS"
+else
+  echo RED >> "$AB_CALLS"
+  echo '{"token_source":"session_usage"}' > "$2"
+fi
+STUB
+chmod +x "$AB_REPO/test-skill.sh"
+(
+  set -e
+  cd "$AB_REPO"
+  git init -q -b main
+  git add .
+  git -c user.name=test -c user.email=test@example.com commit -qm baseline
+  git rev-parse HEAD > "$AB_RESULTS/baseline-main-sha"
+  echo local >> skills/.keep
+) || exit 1
+echo '{"token_source":"result_event"}' > "$AB_RESULTS/baseline.json"
+run_ab() {
+  : > "$TMP_DIR/ab-calls"
+  AB_CALLS="$TMP_DIR/ab-calls" FUSION_AB_RESULTS_DIR="$AB_RESULTS" \
+    bash "$AB_REPO/run-ab-test.sh" --skip-plugin-manage --skip-deploy 1 > "$TMP_DIR/ab-out" 2>&1 \
+    || { cat "$TMP_DIR/ab-out" >&2; exit 1; }
+}
+run_ab
+assert_eq "old result_event cache reruns RED" $'RED\nGREEN' "$(cat "$TMP_DIR/ab-calls")"
+run_ab
+assert_eq "session_usage cache skips RED" "GREEN" "$(cat "$TMP_DIR/ab-calls")"
+
 # ── check_run_status: mirrors the deploy-mode branch in test-skill.sh ──
 # The single source of truth for a run's verdict. The detail section and the
 # scorecard both call it, so they can never disagree. These tests pin the

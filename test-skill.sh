@@ -944,7 +944,7 @@ RESULTS_JSON=$(cat <<ENDJSON
   "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "git_branch": "$(git -C "$SCRIPT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")",
   "git_commit": "$(git -C "$SCRIPT_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")",
-  "token_source": "result_event",
+  "token_source": "session_usage",
   "mode": "$([ "$SKIP_DEPLOY" = "1" ] && echo "author-only" || echo "deploy")",
   "runs": $RUNS,
   "passes": $PASS,
@@ -1030,12 +1030,11 @@ if [ -n "$BASELINE_FILE" ]; then
   C_RELEASES=$(echo "$RESULTS_JSON" | jq -r "$RELEASES_JQ" 2>/dev/null || echo "?")
   printf "  %-24s %-15s %-15s\n" "Released" "$B_RELEASES" "$C_RELEASES"
 
-  # A baseline saved before tokens came from the result event summed
-  # per-message usage, which double-counts, so its tokens can't be compared.
-  if [ "$B_TOKEN_SOURCE" != "result_event" ]; then
+  # Older counters used a different accounting method.
+  if [ "$B_TOKEN_SOURCE" != "session_usage" ]; then
     echo ""
-    echo "  Token change: not comparable. The baseline counted tokens per streamed"
-    echo "  message, which double-counts. Re-run the baseline with --fresh."
+    echo "  Token change: not comparable. The baseline did not use session-wide"
+    echo "  token totals. Re-run the baseline with --fresh."
   # Calculate token delta.
   elif [ "$B_AVG_TOKENS" != "?" ] && [ "$C_AVG_TOKENS" != "?" ]; then
     DELTA=$((C_AVG_TOKENS - B_AVG_TOKENS))
