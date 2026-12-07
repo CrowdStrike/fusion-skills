@@ -40,7 +40,7 @@ case " $* " in
   *" --no-plugin "*)
     case "$STUB_RED" in
       crash) exit 1 ;;
-      hang) sleep 30; exit 0 ;;
+      hang) bash -c 'sleep 3; touch "$CHILD_MARKER"'; exit 0 ;;
       ok) echo '{"fresh":true}' > "$save" ;;
     esac ;;
 esac
@@ -51,10 +51,12 @@ git -C "$WORK/repo" init -q -b main && git -C "$WORK/repo" add -A \
   && git -C "$WORK/repo" -c user.name=t -c user.email=t@example.com commit -q -m init
 
 export AB_CALLS="$WORK/calls.log"
+export CHILD_MARKER="$WORK/child-survived"
 RESULTS="$WORK/results"
 run_no_skill() { # run_no_skill <STUB_RED>  — fresh results with an old baseline; sets RC
   rm -rf "$RESULTS"; mkdir -p "$RESULTS"; : > "$AB_CALLS"
   echo '{"stale":true}' > "$RESULTS/baseline.json"
+  git -C "$WORK/repo" rev-parse HEAD > "$RESULTS/baseline-main-sha"
   STUB_RED="$1" FUSION_AB_RESULTS_DIR="$RESULTS" \
     "$WORK/repo/run-ab-test.sh" --no-skill --skip-plugin-manage --timeout 2 > "$WORK/out.log" 2>&1
   RC=$?
@@ -82,6 +84,9 @@ run_no_skill ok
 check "exits 0" test "$RC" -eq 0
 check "GREEN compares against the fresh baseline" grep -q '"fresh"' "$RESULTS/baseline.json"
 check "runs GREEN" green_ran
+check "a no-skill baseline is not cached for normal runs" test ! -e "$RESULTS/baseline-main-sha"
+sleep 2
+check "the timed-out child did not outlive its wrapper" test ! -e "$CHILD_MARKER"
 
 echo ""
 echo "== $PASS passed, $FAIL failed =="

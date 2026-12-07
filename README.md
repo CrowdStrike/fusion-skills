@@ -333,6 +333,8 @@ Gives each installed assistant (Claude Code, Codex, Copilot CLI, Cursor, Antigra
 
 Compares baseline ref skills (RED) against local branch skills (GREEN), with smart baseline caching. Use `tail-test.sh` in another terminal to watch the active run's tool calls in real time.
 
+`--no-skill` requires `timeout` or `gtimeout` (`brew install coreutils` on macOS). Its result is not reused as a normal baseline.
+
 DEPLOYED in the scorecard means the workflow imported, which doesn't prove it will release. Add `--release-check` when a change could affect whether workflows release, such as edits to triggers, templates, or `validate.py`. It releases each run's workflow and adds a Released row to the comparison. Released workflows are live until the cleanup deletes them a few seconds later, so an NG-SIEM workflow could fire on a real detection in that window. That's why the flag is opt-in.
 
 **Tip:** Wrap long-running tests with `caffeinate -i` to prevent macOS from sleeping mid-run:

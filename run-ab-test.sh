@@ -7,7 +7,7 @@
 #   ./run-ab-test.sh              # baseline (main) vs local skills (5 runs each)
 #   ./run-ab-test.sh 3            # 3 runs per phase
 #   ./run-ab-test.sh --ref v1.2.2 # compare local branch against a specific tag
-#   ./run-ab-test.sh --no-skill   # no plugin vs local skills (1 baseline run, timed)
+#   ./run-ab-test.sh --no-skill   # no plugin vs local skills (needs timeout/gtimeout)
 #   ./run-ab-test.sh --fresh      # force baseline re-run even if cached
 #   ./run-ab-test.sh --skip-deploy        # author + validate only (no live API)
 #   ./run-ab-test.sh --release-check      # also release each deployed workflow
@@ -354,17 +354,23 @@ elif [ "$NO_SKILL" = "1" ]; then
   echo "  Running 1 baseline test with ${BASELINE_TIMEOUT}s timeout..."
   echo ""
 
-  # Run with timeout (macOS compatible: background + kill). A crash or a timeout
-  # kill leaves no usable baseline, so stop here rather than run GREEN against
-  # whatever baseline.json an earlier run left behind.
-  "$TEST_SKILL" --save "$BASELINE_JSON" --runs 1 --dir "$RED_DIR" --no-plugin --skip-plugin-manage "${EXTRA_TEST_FLAGS[@]+"${EXTRA_TEST_FLAGS[@]}"}" &
-  TEST_PID=$!
-  ( sleep "$BASELINE_TIMEOUT" && kill "$TEST_PID" 2>/dev/null && echo "" && echo "  Baseline timed out after ${BASELINE_TIMEOUT}s" ) &
-  TIMER_PID=$!
+  TIMEOUT_BIN=$(command -v timeout || command -v gtimeout || true)
+  if [ -z "$TIMEOUT_BIN" ]; then
+    echo "ERROR: --no-skill needs 'timeout' or 'gtimeout' (brew install coreutils)" >&2
+    exit 1
+  fi
+  # Use a process-group timeout so Claude can't outlive the test wrapper.
+  # This run writes the same JSON as a normal baseline, so invalidate its SHA.
+  rm -f "$BASELINE_JSON" "$BASELINE_SHA_FILE"
   RED_RC=0
-  wait "$TEST_PID" 2>/dev/null || RED_RC=$?
-  kill "$TIMER_PID" 2>/dev/null || true
-  wait "$TIMER_PID" 2>/dev/null || true
+  "$TIMEOUT_BIN" --kill-after=5s "$BASELINE_TIMEOUT" \
+    "$TEST_SKILL" --save "$BASELINE_JSON" --runs 1 --dir "$RED_DIR" --no-plugin --skip-plugin-manage "${EXTRA_TEST_FLAGS[@]+"${EXTRA_TEST_FLAGS[@]}"}" || RED_RC=$?
+  if [ "$RED_RC" -eq 124 ] || [ "$RED_RC" -eq 137 ]; then
+    echo "  Baseline timed out after ${BASELINE_TIMEOUT}s"
+  fi
+  if [ "$RED_RC" -eq 0 ] && [ ! -s "$BASELINE_JSON" ]; then
+    RED_RC=1
+  fi
   if [ "$RED_RC" -ne 0 ]; then
     rm -f "$BASELINE_JSON" "$BASELINE_SHA_FILE"
     echo ""
@@ -379,9 +385,14 @@ else
   echo "========================================="
   echo ""
 
+  rm -f "$BASELINE_JSON" "$BASELINE_SHA_FILE"
   "$TEST_SKILL" --save "$BASELINE_JSON" --runs "$RUNS" --dir "$RED_DIR" \
     --plugin-dir "$MAIN_EXTRACT_DIR" --skip-plugin-manage "${EXTRA_TEST_FLAGS[@]+"${EXTRA_TEST_FLAGS[@]}"}"
 
+  if [ ! -s "$BASELINE_JSON" ]; then
+    echo "  RED did not produce a baseline; skipping GREEN."
+    exit 1
+  fi
   # Save baseline SHA so we can detect staleness later.
   git -C "$REPO_ROOT" rev-parse "$BASELINE_REF" > "$BASELINE_SHA_FILE"
   echo ""
