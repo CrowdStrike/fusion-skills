@@ -473,6 +473,24 @@ class TestMain:
         assert json.loads(out.out) == [{"file": "sample.yaml", "status": "IMPORTED", "definition_id": "new_id"}]
         assert "Imported" in out.err
 
+    def test_json_reports_a_failed_import_and_exits_nonzero(self, tmp_path, monkeypatch, capsys):
+        """verify-workflows.sh reads this output; a failure must still be one JSON
+        document on stdout, with no definition ID, and a non-zero exit."""
+        f = tmp_path / "sample.yaml"
+        f.write_text("name: Example\n")
+        mock_client = MagicMock()
+        mock_client.import_definition.return_value = {
+            "status_code": 400, "body": {"resources": [], "errors": [{"message": "bad trigger"}]}}
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        monkeypatch.setattr("sys.argv", ["import_workflows.py", "--json", "--skip-validate",
+                                       "--skip-duplicate-check", str(f)])
+        with pytest.raises(SystemExit) as exc:
+            import_workflows.main()
+        assert exc.value.code == 1
+        out = capsys.readouterr()
+        assert json.loads(out.out) == [{"file": "sample.yaml", "status": "IMPORT FAILED", "definition_id": None}]
+        assert "bad trigger" in out.err
+
     def test_no_files_exits_1(self, monkeypatch, capsys):
         monkeypatch.setattr("sys.argv", ["import_workflows.py", "/nope/*.yaml"])
         # expand_inputs will pass through the literal path (not a dir), so patch it empty.
