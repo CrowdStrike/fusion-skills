@@ -237,8 +237,10 @@ via the shared `sys.path` pattern.
 **`action_search.py` cache:** Full-catalog scans (`--vendors`, `--use-case`) are
 cached locally in `.action_cache.json` (gitignored, per-user). The cache uses a
 **1-hour TTL based on file mtime**: a cache at or past 1 hour is treated as stale
-and auto-refreshes from the API (with a printed notice). Use `--clear-cache` to
-force an immediate refresh so newly shipped action types are never hidden.
+and auto-refreshes from the API (with a printed notice). The cache is tied to the
+credentials that filled it, so switching profiles or CIDs refetches instead of
+reusing another CID's catalog. Use `--clear-cache` to force an immediate refresh
+so newly shipped action types are never hidden.
 
 ---
 

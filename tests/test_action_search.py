@@ -12,6 +12,11 @@ from unittest.mock import MagicMock
 import pytest
 
 import action_search
+import auth
+
+# The action cache is keyed to the resolved credentials, so every test needs
+# some; tests that switch credentials set their own over these.
+pytestmark = pytest.mark.usefixtures("fake_credentials")
 
 
 def _mock_client(monkeypatch, resources, total=None, status_code=200, errors=None):
@@ -222,6 +227,79 @@ class TestCache:
     def test_clear_nonexistent_cache(self, tmp_path, monkeypatch):
         monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / "nope.json"))
         assert action_search._clear_cache() is False
+
+
+class TestCacheIsScopedToCredentials:
+    """The cache belongs to the credentials that filled it, so a run with other
+    credentials (another profile or CID) must not read it."""
+
+    def _use_creds(self, monkeypatch, client_id, base_url):
+        monkeypatch.setenv("FALCON_CLIENT_ID", client_id)
+        monkeypatch.setenv("FALCON_CLIENT_SECRET", "secret")
+        monkeypatch.setenv("FALCON_BASE_URL", base_url)
+        auth.reset_client()
+
+    def test_cache_saved_by_other_client_id_is_a_miss(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        self._use_creds(monkeypatch, "client-a", "https://api.us-2.crowdstrike.com")
+        action_search._save_cache([{"id": "from-a"}])
+
+        self._use_creds(monkeypatch, "client-b", "https://api.us-2.crowdstrike.com")
+        assert action_search._load_cache() is None
+
+    def test_other_credentials_cache_says_why_it_refetches(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        self._use_creds(monkeypatch, "client-a", "https://api.us-2.crowdstrike.com")
+        action_search._save_cache([{"id": "from-a"}])
+
+        self._use_creds(monkeypatch, "client-b", "https://api.us-2.crowdstrike.com")
+        assert action_search._load_cache(progress=True) is None
+        captured = capsys.readouterr()
+        assert "belongs to other credentials" in captured.err
+        assert captured.out == ""  # stdout stays clean for --json
+
+    def test_cache_saved_for_other_cloud_is_a_miss(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        self._use_creds(monkeypatch, "client-a", "https://api.us-2.crowdstrike.com")
+        action_search._save_cache([{"id": "from-us2"}])
+
+        self._use_creds(monkeypatch, "client-a", "https://api.eu-1.crowdstrike.com")
+        assert action_search._load_cache() is None
+
+    def test_cache_saved_by_same_credentials_is_a_hit(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        self._use_creds(monkeypatch, "client-a", "https://api.us-2.crowdstrike.com")
+        action_search._save_cache([{"id": "from-a"}])
+
+        auth.reset_client()
+        assert action_search._load_cache() == [{"id": "from-a"}]
+
+    def test_cache_without_owner_is_a_miss(self, tmp_path, monkeypatch):
+        # A cache written before caches recorded their credentials can't be
+        # attributed to anyone, so it is refetched rather than trusted.
+        cache_file = str(tmp_path / ".c.json")
+        monkeypatch.setattr(action_search, "_CACHE_FILE", cache_file)
+        self._use_creds(monkeypatch, "client-a", "https://api.us-2.crowdstrike.com")
+        with open(cache_file, "w", encoding="utf-8") as f:
+            json.dump({"ts": time.time(), "resources": [{"id": "legacy"}]}, f)
+        assert action_search._load_cache() is None
+
+    def test_cache_file_does_not_store_the_client_id(self, tmp_path, monkeypatch):
+        cache_file = str(tmp_path / ".c.json")
+        monkeypatch.setattr(action_search, "_CACHE_FILE", cache_file)
+        self._use_creds(monkeypatch, "client-a-secretish-id", "https://api.us-2.crowdstrike.com")
+        action_search._save_cache([{"id": "x"}])
+        with open(cache_file, encoding="utf-8") as f:
+            assert "client-a-secretish-id" not in f.read()
+
+    def test_paginate_all_refetches_after_switching_credentials(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        self._use_creds(monkeypatch, "client-a", "https://api.us-2.crowdstrike.com")
+        action_search._save_cache([{"id": "from-a", "name": "Only In A"}])
+
+        self._use_creds(monkeypatch, "client-b", "https://api.us-2.crowdstrike.com")
+        _mock_client(monkeypatch, [{"id": "from-b", "name": "Only In B"}])
+        assert [r["id"] for r in action_search._paginate_all()] == ["from-b"]
 
 
 class TestFormatVendorsTable:
