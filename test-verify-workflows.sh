@@ -88,9 +88,20 @@ exit 0
 STUB
 chmod +x "$WORK/stub-python"
 mkdir -p "$WORK/bin"
+# The stub agent records its arguments, its prompt, and its environment, so the
+# test can check the VirusTotal key reaches none of them.
 cat > "$WORK/bin/claude" <<'STUB'
 #!/usr/bin/env bash
 echo "claude $*" >> "$CALL_LOG"
+printf '%s' "$*" > "$CALL_LOG.prompt"
+env > "$CALL_LOG.env"
+if [ "${STUB_BROWSER:-missing}" != missing ]; then
+  name="$(sed -n 's/^name: //p' "$CALL_LOG.imported" | head -1)"
+  mode="${STUB_BROWSER}"
+  jq -cn --arg name "$name" --arg mode "$mode" \
+    '{results:[{workflow:$name,mode:$mode,configure:"PASS",verified:true}]}' |
+    jq -cRs '{type:"assistant",message:{content:[{type:"text",text:.}]}}'
+fi
 STUB
 chmod +x "$WORK/bin/claude"
 
@@ -104,9 +115,9 @@ printf 'ip\n1.2.3.4\n' > "$WORK/lookups/l.csv"
 
 export CALL_LOG="$WORK/calls.log"
 run() { # run <args...>  — fresh log each run; sets RC
-  : > "$CALL_LOG"; : > "$CALL_LOG.imported"
+  : > "$CALL_LOG"; : > "$CALL_LOG.imported"; : > "$CALL_LOG.prompt"; : > "$CALL_LOG.env"
   PATH="$WORK/bin:$PATH" PYTHON="$WORK/stub-python" FALCON_LOGIN_EMAIL=x@example.com \
-    VIRUSTOTAL_API_KEY=unused "$BASH_UNDER_TEST" "$WORK/verify-workflows.sh" --dir "$WORK/wf" "$@" > "$WORK/out.log" 2>&1
+    VIRUSTOTAL_API_KEY=vt-secret-key-123 "$BASH_UNDER_TEST" "$WORK/verify-workflows.sh" --dir "$WORK/wf" "$@" > "$WORK/out.log" 2>&1
   RC=$?
 }
 only_validate_ran() { ! grep -qv '^validate.py' "$CALL_LOG"; }
@@ -173,6 +184,51 @@ delete_line="$(grep -n '^delete_workflow.py' "$CALL_LOG" | head -1 | cut -d: -f1
 deleted_after_browser() { [ -n "$claude_line" ] && [ -n "$delete_line" ] && [ "$delete_line" -gt "$claude_line" ]; }
 check "copy is deleted after the browser phase, not before" deleted_after_browser
 check "report records the deferred cleanup" report_has '.workflows[0].cleanup == "PASS"'
+
+echo "== the VirusTotal key never reaches the browser agent =="
+cat > "$WORK/wf/same.yaml" <<'YAML'
+name: 'Same'
+trigger:
+  type: On demand
+actions:
+  call:
+    class: Inline.HTTPRequest
+    properties:
+      http_transaction:
+        request_http_method: GET
+        request_url: https://www.virustotal.com/api/v3/ip_addresses/192.0.2.5
+YAML
+run
+check "credential selection requires explicit opt-in" test ! -s "$CALL_LOG.prompt"
+run --use-virustotal
+check "browser agent ran for the On-demand workflow" test -s "$CALL_LOG.prompt"
+check "key is absent from the prompt, arguments, and logs" \
+  not grep -q "vt-secret-key-123" "$CALL_LOG.prompt" "$CALL_LOG" "$WORK/wf/verify-browser.log" "$WORK/out.log"
+check "key is absent from the agent's environment" not grep -q "vt-secret-key-123" "$CALL_LOG.env"
+check "agent is told to select the existing credential" grep -q "Use existing" "$CALL_LOG.prompt"
+check "agent is never told to create a credential" not grep -qiE "create the credential|Create new':" "$CALL_LOG.prompt"
+check "without a verdict the verifier never runs the workflow" not grep -q "^trigger_workflow.py" "$CALL_LOG"
+STUB_BROWSER=render run --use-virustotal
+check "a render verdict cannot authorize execution" not grep -q "^trigger_workflow.py" "$CALL_LOG"
+STUB_BROWSER=configure run --use-virustotal
+check "a successful matching configuration permits execution" grep -q "^trigger_workflow.py" "$CALL_LOG"
+check "the configured probe passes" report_has '.workflows[0].results == "PASS"'
+
+echo "== non-VirusTotal requests are never passed to the credential agent =="
+for destination in 'https://api.example.org/api/v3/example' 'https://${data.host}/api/v3/example'; do
+  "$REAL_PYTHON" -c '
+import sys
+from pathlib import Path
+import yaml
+path = Path(sys.argv[1])
+workflow = yaml.safe_load(path.read_text())
+workflow["actions"]["call"]["properties"]["http_transaction"]["request_url"] = sys.argv[2]
+path.write_text(yaml.safe_dump(workflow))
+' "$WORK/wf/same.yaml" "$destination"
+  run --use-virustotal
+  check "$destination is outside the credential flow" test ! -s "$CALL_LOG.prompt"
+  check "unsupported workflow is not run" not grep -q '^trigger_workflow.py' "$CALL_LOG"
+done
 
 echo "== unusual names reach the importer exactly as written =="
 # Each case: the YAML name line, then the name a YAML parser reads from it.

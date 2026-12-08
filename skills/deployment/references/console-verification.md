@@ -52,15 +52,19 @@ and does not run with `--skip-execute`:
 | Task | Browser or API | Why |
 |------|----------------|-----|
 | Render-test (Signal/Scheduled/SubModel) | **Browser** | No API reports "did the canvas draw" — open the editor and watch the console |
-| Configure an HTTP-action credential | **Browser** | Fusion has no API to create an HTTP-action credential |
+| Select an HTTP-action credential | **Browser** | Fusion has no API to create or attach an HTTP-action credential. The verifier only selects an existing `VirusTotal` one, so the key never reaches it |
 | Execute an On-demand workflow | **API** | `trigger_workflow.py --wait` triggers it |
 | Determine success | **API** | `get_execution_results.py` treats `succeeded` or `completed` as success — no UI eyeballing |
 
-So a credential-gated On-demand workflow is handled in two steps: the browser
-configures the VirusTotal credential and publishes it, then the harness executes
-it over the API and checks the result. Credential-free On-demand workflows skip
-the browser entirely — the API runs them directly. Signal-type workflows only
-render-test; they fire on real events and cannot be triggered here.
+Use `--use-virustotal` only on trusted On-demand workflows. The verifier checks
+the copied YAML for a single Cloud HTTP Request using GET, no custom headers,
+and a fixed `https://www.virustotal.com/api/v3/` destination. The browser must
+confirm that request on the exact copy before selecting the existing credential
+and publishing it. The API run requires a matching successful configuration
+result. Verify other credentialed workflows manually. Credential-free On-demand
+workflows run via the API without the browser. Signal-type workflows only
+render-test; they fire on real events and cannot be triggered here. Review every
+action before execution, since temporary copies do not sandbox live side effects.
 
 ## The Content Library catalog API is console-only
 
