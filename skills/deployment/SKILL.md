@@ -201,7 +201,7 @@ All scripts add `common/scripts` to `sys.path` and import `get_client` from the 
 | Script | Purpose | Key flags |
 |--------|---------|-----------|
 | `query_workflows.py` | List, search, and check for existing workflows | `--list`, `--search TERM`, `--check-name NAME`, `--check-yaml FILE...`, `--json` |
-| `import_workflows.py` | Validate, dedupe, and import definitions | `FILE\|DIR...` (positional), `--skip-validate`, `--skip-duplicate-check`, `--replace` |
+| `import_workflows.py` | Validate, dedupe, and import definitions | `FILE\|DIR...` (positional), `--skip-validate`, `--skip-duplicate-check`, `--replace`, `--json` |
 | `release_workflow.py` | Release (enable) a definition by ID | `--id DEF_ID` (required), `--json` |
 | `delete_workflow.py` | Delete a definition by ID or exact name | `--id DEF_ID`, `--name NAME` (repeatable), `--yes`, `--json` (requires `--yes`) |
 | `export_workflow.py` | Export a deployed definition back to YAML | `DEF_ID` (positional), `-o FILE`, `--no-sanitize` |

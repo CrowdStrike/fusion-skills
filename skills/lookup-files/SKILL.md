@@ -161,6 +161,8 @@ This skill handles the lookup files themselves, not the workflow that drives the
 | `delete_lookup.py` | Delete a lookup file | `--name`, `--domain`, `--confirm`, `--json` |
 | `verify_lookup.py` | Verify a lookup resolves via CQL `match()` (upload, match a known row, delete) | `--file`, `--name`, `--column`, `--keep`, `--json` |
 
+`verify_lookup.py` always adds a unique prefix to the probe's remote name. Use `--name` to change the basename, not to target an existing lookup. With `--keep --json`, the `filename` field reports the actual uploaded name.
+
 All scripts import shared auth from `common/scripts/auth.py` via `get_ngsiem_client()`.
 Create/list/get/update/delete need the **NGSIEM Lookup Files** scope (read/write).
 `verify_lookup.py` is a maintainer verification tool and additionally needs the

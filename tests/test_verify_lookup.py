@@ -122,7 +122,8 @@ class TestVerifyLookup:
         assert ok is True
         assert "Verified" in msg
         # Probe file is cleaned up by default.
-        assert deleted["name"] == "l.csv"
+        assert deleted["name"].startswith("verify-")
+        assert deleted["name"].endswith("-l.csv")
 
     def test_upload_failure_short_circuits(self, tmp_path, monkeypatch, fake_credentials):
         f = tmp_path / "l.csv"
@@ -172,7 +173,9 @@ class TestMain:
     def test_main_success_json(self, tmp_path, monkeypatch, fake_credentials, capsys):
         f = tmp_path / "data.csv"
         f.write_text("ip\n1.2.3.4\n")
-        monkeypatch.setattr(verify_lookup, "create_lookup", lambda *a, **k: (True, "ok"))
+        uploaded = []
+        monkeypatch.setattr(verify_lookup, "create_lookup",
+                            lambda path, filename=None, **k: uploaded.append(filename) or (True, "ok"))
         monkeypatch.setattr(verify_lookup, "delete_lookup", lambda name, **k: (True, "d"))
         monkeypatch.setattr(verify_lookup, "get_ngsiem_client",
                             lambda: _FakeClient(events=[{"ip": "1.2.3.4"}]))
@@ -180,7 +183,9 @@ class TestMain:
         verify_lookup.main()
         out = json.loads(capsys.readouterr().out)
         assert out["success"] is True
-        assert out["filename"] == "data.csv"
+        # The report names the probe file that was actually uploaded.
+        assert out["filename"] == uploaded[0]
+        assert out["filename"].endswith("-data.csv") and out["filename"] != "data.csv"
 
     def test_main_failure_exits(self, tmp_path, monkeypatch, fake_credentials, capsys):
         f = tmp_path / "data.csv"
@@ -195,3 +200,47 @@ class TestMain:
         assert exc.value.code == 1
         out = json.loads(capsys.readouterr().out)
         assert out["success"] is False
+
+
+class TestProbeNameSafety:
+    """The probe never overwrites, and so never deletes, an existing lookup."""
+
+    @staticmethod
+    def _wire(monkeypatch):
+        uploaded, deleted = [], []
+        monkeypatch.setattr(verify_lookup, "create_lookup",
+                            lambda path, filename=None, **k: uploaded.append(filename) or (True, "ok"))
+        monkeypatch.setattr(verify_lookup, "delete_lookup",
+                            lambda name, **k: deleted.append(name) or (True, "d"))
+        monkeypatch.setattr(verify_lookup, "get_ngsiem_client",
+                            lambda: _FakeClient(events=[{"ip": "1.2.3.4"}]))
+        return uploaded, deleted
+
+    def test_default_name_is_unique_and_not_the_local_basename(self, tmp_path, monkeypatch, fake_credentials):
+        f = tmp_path / "blocklist.csv"
+        f.write_text("ip\n1.2.3.4\n")
+        uploaded, deleted = self._wire(monkeypatch)
+        ok, _msg = verify_lookup.verify_lookup(str(f))
+        assert ok is True
+        assert uploaded[0] != "blocklist.csv"
+        assert uploaded[0].startswith("verify-") and uploaded[0].endswith("-blocklist.csv")
+        assert deleted == uploaded  # only the probe is cleaned up
+
+    def test_default_names_differ_between_runs(self, tmp_path, monkeypatch, fake_credentials):
+        f = tmp_path / "blocklist.csv"
+        f.write_text("ip\n1.2.3.4\n")
+        uploaded, _deleted = self._wire(monkeypatch)
+        verify_lookup.verify_lookup(str(f))
+        verify_lookup.verify_lookup(str(f))
+        assert uploaded[0] != uploaded[1]
+
+    def test_explicit_name_is_only_a_basename_hint(self, tmp_path, monkeypatch, fake_credentials):
+        f = tmp_path / "blocklist.csv"
+        f.write_text("ip\n1.2.3.4\n")
+        uploaded, deleted = self._wire(monkeypatch)
+        for _ in range(2):
+            ok, _msg = verify_lookup.verify_lookup(str(f), filename="prod.csv")
+            assert ok is True
+        assert len(set(uploaded)) == 2
+        assert all(name.startswith("verify-") and name.endswith("-prod.csv") for name in uploaded)
+        assert deleted == uploaded

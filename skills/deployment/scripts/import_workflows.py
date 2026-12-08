@@ -17,9 +17,11 @@ Usage:
 
 import argparse
 import glob
+import json
 import sys
 import os
 import tempfile
+from contextlib import nullcontext, redirect_stdout
 
 import yaml
 
@@ -288,7 +290,7 @@ def _restore_backup(backup_yaml):
 
 
 def _print_summary(results):
-    """Print import summary and exit with appropriate code."""
+    """Print import summary and return the appropriate exit code."""
     print(f"\n{'─' * 50}")
     imported = [r for r in results if r[1] == "IMPORTED"]
     duplicates = [r for r in results if r[1] == "DUPLICATE"]
@@ -309,8 +311,7 @@ def _print_summary(results):
         for name, status, _ in failed:
             print(f"    {name}: {status}")
 
-    if failed or duplicates:
-        sys.exit(1)
+    return 1 if failed or duplicates else 0
 
 
 def main():
@@ -325,6 +326,7 @@ def main():
         help="Skip pre-import validation (NOT recommended — see warning)",
     )
     parser.add_argument("--skip-duplicate-check", action="store_true", help="Skip duplicate name check")
+    parser.add_argument("--json", action="store_true", help="Print per-file results as JSON on stdout")
     parser.add_argument(
         "--replace", action="store_true",
         help="If a workflow with the same name exists, delete it then re-import "
@@ -352,22 +354,30 @@ def main():
         print("  No definition files to import.", file=sys.stderr)
         sys.exit(1)
 
-    existing_names = None
-    if not args.skip_duplicate_check:
-        print("\n  Checking for duplicate workflow names...")
-        try:
-            all_defs = fetch_all_definitions()
-            existing_names = index_by_name(all_defs)
-            print(f"    Found {len(all_defs)} existing workflow(s)")
-        except (ConnectionError, RuntimeError, OSError) as exc:
-            # Fail closed: importing blind can create a duplicate definition.
-            print(f"    ERROR: Could not fetch existing workflows: {exc}", file=sys.stderr)
-            print("    Nothing was imported. Fix the connection and re-run, or pass "
-                  "--skip-duplicate-check to import without the check.", file=sys.stderr)
-            sys.exit(1)
+    with redirect_stdout(sys.stderr) if args.json else nullcontext():
+        existing_names = None
+        if not args.skip_duplicate_check:
+            print("\n  Checking for duplicate workflow names...")
+            try:
+                all_defs = fetch_all_definitions()
+                existing_names = index_by_name(all_defs)
+                print(f"    Found {len(all_defs)} existing workflow(s)")
+            except (ConnectionError, RuntimeError, OSError) as exc:
+                # Fail closed: importing blind can create a duplicate definition.
+                print(f"    ERROR: Could not fetch existing workflows: {exc}", file=sys.stderr)
+                print("    Nothing was imported. Fix the connection and re-run, or pass "
+                      "--skip-duplicate-check to import without the check.", file=sys.stderr)
+                sys.exit(1)
 
-    results = [_import_single_file(fp, existing_names, args.skip_validate, args.replace) for fp in files]
-    _print_summary(results)
+        results = [_import_single_file(fp, existing_names, args.skip_validate, args.replace) for fp in files]
+        exit_code = _print_summary(results)
+    if args.json:
+        print(json.dumps([
+            {"file": name, "status": status, "definition_id": wf_id}
+            for name, status, wf_id in results
+        ]))
+    if exit_code:
+        sys.exit(exit_code)
 
 
 if __name__ == "__main__":

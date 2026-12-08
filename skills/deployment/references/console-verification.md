@@ -45,7 +45,9 @@ pass-throughs.
 ## What needs the browser vs. what the API does
 
 `verify-workflows.sh` Phase 2 uses the browser only for the two things the API
-cannot do, and uses the API for everything deterministic:
+cannot do, and uses the API for everything deterministic. It works on this run's
+`<name> [verify-<id>]` copies, never a same-name workflow already in the CID,
+and does not run with `--skip-execute`:
 
 | Task | Browser or API | Why |
 |------|----------------|-----|

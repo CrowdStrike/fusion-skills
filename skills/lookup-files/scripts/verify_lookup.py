@@ -25,6 +25,7 @@ import json
 import sys
 import os
 import time
+import uuid
 
 # Import shared auth from the plugin-level common/scripts directory. Anchoring
 # to this file's own location (not the cwd) makes the import work regardless of
@@ -38,6 +39,11 @@ from auth import get_ngsiem_client  # pylint: disable=wrong-import-position
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from create_lookup import create_lookup  # pylint: disable=wrong-import-position
 from delete_lookup import delete_lookup  # pylint: disable=wrong-import-position
+
+
+def unique_probe_name(basename):
+    """Isolate the probe from existing lookups, even when --name is supplied."""
+    return f"verify-{uuid.uuid4().hex}-{os.path.basename(basename)}"
 
 # Fix Windows console encoding
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -123,14 +129,12 @@ def run_match_query(client, query, timeout=60):
 
 
 def verify_lookup(file_path, filename=None, column=None, keep=False, timeout=60):
-    """Upload, verify via match(), and (unless keep) delete a lookup file.
+    """Verify a CSV with a fresh probe name; filename is only a basename hint."""
+    return _verify_probe(file_path, unique_probe_name(filename or file_path), column, keep, timeout)
 
-    Returns (success, message). success is True only when the known probe value
-    is returned by a match() query against the uploaded file.
-    """
-    if filename is None:
-        filename = os.path.basename(file_path)
 
+def _verify_probe(file_path, filename, column, keep, timeout):
+    """Upload, match, and clean up the same generated name."""
     probe_column, probe_value = read_probe_row(file_path, column)
     if probe_column is None:
         return False, "Could not read a probe value from the CSV (needs a header and one data row)"
@@ -170,7 +174,7 @@ def main():
     )
     parser.add_argument(
         "--name", "-n", metavar="FILENAME",
-        help="Remote filename (defaults to local filename)"
+        help="Basename for the probe (default: local filename). The remote name always has a unique verify-<id>- prefix"
     )
     parser.add_argument(
         "--column", "-c", metavar="COLUMN",
@@ -198,11 +202,9 @@ def main():
             print(f"  ERROR: {msg}", file=sys.stderr)
         sys.exit(1)
 
-    remote_name = args.name or os.path.basename(args.file)
-    success, message = verify_lookup(
-        args.file, filename=remote_name, column=args.column,
-        keep=args.keep, timeout=args.timeout,
-    )
+    # Generate the unique name here so the JSON report can name the probe file.
+    remote_name = unique_probe_name(args.name or args.file)
+    success, message = _verify_probe(args.file, remote_name, args.column, args.keep, args.timeout)
 
     if args.json:
         print(json.dumps({

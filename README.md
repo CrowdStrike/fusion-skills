@@ -282,6 +282,7 @@ pytest tests/ --cov=common/scripts --cov=skills --cov=scripts --cov-report=term-
 ./test-hooks.sh             # Unit-tests the skill router and cross-plugin bridge hooks
 ./test-validate.sh          # Validates SKILL.md frontmatter, Python syntax, and reference docs
 ./test-scorecard-parser.sh  # Unit-tests the verify-workflows.sh scorecard (status/PASS/FAIL parsing)
+./test-verify-workflows.sh  # Stubs every API call to check verify-workflows.sh only acts on what it imported
 ./test-skill-scorecard.sh   # Unit-tests the test-skill.sh scorecard (authoring anti-patterns + deploy-churn counting)
 ```
 
@@ -307,7 +308,7 @@ Runs the canonical prompt end-to-end: the skill authors a workflow, validates it
 ./verify-workflows.sh --skip-deploy   # validate only (no credentials)
 ```
 
-Two-phase verification that workflow YAML files actually work. Phase 1 (script-based) runs each workflow through validation, import, trigger, and monitoring using the fusion-skills Python scripts. Phase 2 (browser) drives the Falcon console to configure the VirusTotal credential, publish, and execute — the part the API cannot do — and runs by default, prompting for a console login. A workflow only passes if every phase that ran succeeds.
+Two-phase verification that workflow YAML files actually work. Each workflow is imported as a copy named `<name> [verify-<id>]`, so a workflow already in your CID is never executed, edited, or deleted, and the copies are deleted at the end unless you pass `--keep`. Phase 1 (script-based) runs each workflow through validation, import, trigger, and monitoring using the fusion-skills Python scripts. Phase 2 (browser) drives the Falcon console to configure the VirusTotal credential, publish, and execute — the part the API cannot do — and runs by default, prompting for a console login. A workflow only passes if every phase that ran succeeds.
 
 ### Multi-assistant smoke test
 
