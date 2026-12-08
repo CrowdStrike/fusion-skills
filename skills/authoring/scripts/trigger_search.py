@@ -76,16 +76,24 @@ trigger:
     # import with code 2003 'unknown trigger event named '. Do not add a hex id.""",
     },
     "Scheduled": {
-        "description": "Runs on a cron-like schedule (e.g., every hour, daily).",
+        "description": (
+            "Runs on a cron-like schedule (e.g., every hour, daily). The trigger "
+            "MUST carry 'event: Schedule'. The schedule block's fields are "
+            "'time_cycle' (the cron expression) and 'tz' (the timezone), not "
+            "'cron'/'timezone', which import but fail at release."
+        ),
         "yaml_example": """\
 trigger:
     next:
         - FirstActionName
-    name: Scheduled
+    event: Schedule                 # REQUIRED — the trigger category
     type: Scheduled
     schedule:
-        cron: "0 */6 * * *"   # Every 6 hours
-        timezone: UTC""",
+        time_cycle: "0 */6 * * *"   # cron expression (every 6 hours)
+        start_date: ""              # empty unless bounding the start
+        end_date: ""                # empty unless bounding the end
+        tz: Etc/UTC                 # timezone
+        skip_concurrent: true       # skip a run if the previous one is still going""",
     },
     "SubModel": {
         "description": (

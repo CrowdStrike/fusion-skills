@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **`trigger_search.py --type Scheduled` shows a schedule that releases** — its example used `cron:` and `timezone:`, which import but fail at release, and it left out `event: Schedule`, so import failed too. It now matches `trigger-types.md`: `event: Schedule` plus a `schedule:` block with `time_cycle` and `tz`.
 - **The NG-SIEM enrichment template now finds indicators** — it read `IpAddress`, `HostName`, and similar fields that NG-SIEM detection events rarely have, so it enriched nothing on most detections. Its query now reads the normalized fields (`source.ip`, `host.hostname`, `user.name`) and returns one row per detection.
 
 ## [1.4.0] - 2026-10-30
