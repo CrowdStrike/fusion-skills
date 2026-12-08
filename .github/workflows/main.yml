@@ -48,6 +48,7 @@ jobs:
           ./test-scorecard-parser.sh
           ./test-verify-workflows.sh
           ./test-skill-scorecard.sh
+          ./test-ab-red-failure.sh
           ./test-skill-isolation.sh
           ./test-agy-plugin-swap.sh
           ./test-cursor-plugin-stash.sh
