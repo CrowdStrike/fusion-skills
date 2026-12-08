@@ -489,7 +489,7 @@ class TestCacheAge:
         os.utime(cache_file, (old, old))
 
         assert action_search._load_cache(progress=True) is None
-        assert "auto-refreshing" in capsys.readouterr().out
+        assert "auto-refreshing" in capsys.readouterr().err
 
     def test_corrupt_cache_returns_none(self, tmp_path, monkeypatch):
         cache_file = str(tmp_path / ".c.json")
@@ -538,7 +538,7 @@ class TestFetchPageWithRetry:
         client.search_activities.side_effect = _search
         body = action_search._fetch_page_with_retry(client, 0, progress=True)
         assert body == {"resources": []}
-        assert "retrying (1/3)" in capsys.readouterr().out
+        assert "retrying (1/3)" in capsys.readouterr().err
 
     def test_non_200_raises_and_eventually_fails(self, monkeypatch, capsys):
         monkeypatch.setattr(action_search.time, "sleep", lambda _s: None)
@@ -548,7 +548,7 @@ class TestFetchPageWithRetry:
             client, 100, max_retries=2, progress=True
         )
         assert body is None
-        assert "Failed after 2 retries" in capsys.readouterr().out
+        assert "Failed after 2 retries" in capsys.readouterr().err
 
 
 class TestPaginateAll:
@@ -560,7 +560,7 @@ class TestPaginateAll:
         action_search._save_cache([{"id": "cached", "name": "X"}])
         result = action_search._paginate_all(progress=True)
         assert result == [{"id": "cached", "name": "X"}]
-        assert "Using cached catalog" in capsys.readouterr().out
+        assert "Using cached catalog" in capsys.readouterr().err
 
     def test_fetches_and_saves_when_no_cache(self, tmp_path, monkeypatch, capsys):
         cache_file = str(tmp_path / ".c.json")
@@ -597,7 +597,7 @@ class TestPaginateAll:
         result = action_search._paginate_all(progress=True)
         assert len(result) == 2  # returned for immediate use
         assert action_search._load_cache() is None  # NOT persisted
-        assert "scan incomplete" in capsys.readouterr().out
+        assert "scan incomplete" in capsys.readouterr().err
 
     def test_first_page_failure_raises(self, tmp_path, monkeypatch):
         """No data at all must be an error, not an empty catalog ('no actions found')."""
@@ -992,3 +992,49 @@ class TestMain:
         out = capsys.readouterr().out
         assert "Found 1 action(s) matching vendor 'Okta'" in out
         assert "Okta Suspend" in out
+
+
+class TestJsonStdoutIsPureJson:
+    """With --json, stdout holds one JSON document; progress goes to stderr."""
+
+    _CATALOG = [{"id": "a1", "name": "Contain host", "vendor": "CrowdStrike"}]
+
+    def _run(self, monkeypatch, capsys, *argv):
+        monkeypatch.setattr(sys, "argv", ["action_search.py", *argv])
+        action_search.main()
+        return capsys.readouterr()
+
+    def test_vendors_cache_hit(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        action_search._save_cache(self._CATALOG)
+        captured = self._run(monkeypatch, capsys, "--vendors", "--json")
+        # json.loads raises if anything but the one document is on stdout.
+        assert json.loads(captured.out)
+        assert "Using cached catalog" in captured.err
+
+    def test_vendors_refresh(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        _mock_client(monkeypatch, self._CATALOG, total=1)
+        captured = self._run(monkeypatch, capsys, "--vendors", "--json")
+        assert json.loads(captured.out)
+        assert "Scanning actions" in captured.err
+
+    def test_search_falls_back_to_full_scan(self, tmp_path, monkeypatch, capsys):
+        """A search the FQL filter can't answer scans the whole catalog."""
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        action_search._save_cache(self._CATALOG)
+        monkeypatch.setattr(action_search, "_fql_search", lambda *a, **k: None)
+        captured = self._run(monkeypatch, capsys, "--search", "contain", "--json")
+        assert [r["id"] for r in json.loads(captured.out)] == ["a1"]
+        assert "Using cached catalog" in captured.err
+
+    def test_stale_cache_refresh(self, tmp_path, monkeypatch, capsys):
+        cache_file = str(tmp_path / ".c.json")
+        monkeypatch.setattr(action_search, "_CACHE_FILE", cache_file)
+        action_search._save_cache(self._CATALOG)
+        old = time.time() - 2 * action_search._CACHE_TTL
+        os.utime(cache_file, (old, old))
+        _mock_client(monkeypatch, self._CATALOG, total=1)
+        captured = self._run(monkeypatch, capsys, "--vendors", "--json")
+        assert json.loads(captured.out)
+        assert "auto-refreshing" in captured.err

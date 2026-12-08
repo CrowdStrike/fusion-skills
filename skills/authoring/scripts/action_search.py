@@ -163,6 +163,11 @@ def _cache_age_seconds():
         return None
 
 
+def _progress(*args, **kwargs):
+    """Print a progress or cache notice to stderr, so --json stdout stays one document."""
+    print(*args, file=sys.stderr, **kwargs)
+
+
 def _load_cache(progress=False):
     """Load the cached catalog if it exists and is fresher than the TTL.
 
@@ -179,7 +184,7 @@ def _load_cache(progress=False):
         return None
     if age >= _CACHE_TTL:
         if progress:
-            print(
+            _progress(
                 f"  Local action cache is {age / 3600:.1f} hours old "
                 f"(TTL 1 hour) — auto-refreshing from API..."
             )
@@ -227,11 +232,11 @@ def _fetch_page_with_retry(client, offset, max_retries=3, progress=False):
         except (ConnectionError, RuntimeError, OSError):
             if attempt < max_retries:
                 if progress:
-                    print(f"\n  Connection error, retrying ({attempt}/{max_retries})...", flush=True)
+                    _progress(f"\n  Connection error, retrying ({attempt}/{max_retries})...", flush=True)
                 time.sleep(2 * attempt)
             else:
                 if progress:
-                    print(f"\n  Failed after {max_retries} retries at offset {offset}.")
+                    _progress(f"\n  Failed after {max_retries} retries at offset {offset}.")
                 return None
     return None
 
@@ -242,7 +247,7 @@ def _paginate_all(progress=False):
     if cached is not None:
         if progress:
             age = _cache_age_seconds() or 0
-            print(f"  Using cached catalog ({len(cached)} actions, {age / 3600:.1f} hr old)")
+            _progress(f"  Using cached catalog ({len(cached)} actions, {age / 3600:.1f} hr old)")
         return cached
 
     client = get_client()
@@ -262,7 +267,7 @@ def _paginate_all(progress=False):
             # a fresh mtime would silently serve incomplete results for the full
             # TTL, the exact failure the cache is meant to prevent.
             if progress and resources:
-                print(
+                _progress(
                     f"\n  WARNING: scan incomplete ({len(resources)} actions fetched "
                     f"before the error) — results not cached.",
                     flush=True,
@@ -276,11 +281,11 @@ def _paginate_all(progress=False):
         resources.extend(page)
         offset += len(page)
         if progress and total:
-            print(f"\r  Scanning actions... ({min(offset, total)}/{total})", end="", flush=True)
+            _progress(f"\r  Scanning actions... ({min(offset, total)}/{total})", end="", flush=True)
         if offset >= total:
             break
     if progress:
-        print()
+        _progress()
 
     # Only reached when pagination completed (no mid-scan failure), so the
     # catalog is whole and safe to cache.
