@@ -275,27 +275,16 @@ assert_eq "reading a doc through Bash scores 0 (no false positive)" "0" "$(count
 assert_eq "empty churn arg scores 0"        "0" "$(count_deploy_churn "")"
 assert_eq "nonexistent churn log scores 0"  "0" "$(count_deploy_churn "$TMP_DIR/nope.log")"
 
-# ── get_tokens / get_cost: mirror the functions in test-skill.sh ──
-get_tokens() {
-  local log_file="$1"
-  [ -f "$log_file" ] || { echo "0 0"; return; }
-  jq -rs '
-    def total(u): [u.input_tokens, u.cache_creation_input_tokens, u.cache_read_input_tokens]
-      | map(. // 0) | add;
-    (map(select(.type=="result" and .usage)) | last) as $r
-    | if $r then "\(total($r.usage)) \($r.usage.output_tokens // 0)"
-      else (map(select(.type=="assistant" and .message.usage))
-            | group_by(.message.id) | map(last.message.usage)) as $u
-        | "\($u | map(total(.)) | add // 0) \($u | map(.output_tokens // 0) | add // 0)"
-      end
-  ' "$log_file" 2>/dev/null || echo "0 0"
-}
-
-get_cost() {
-  local log_file="$1"
-  [ -f "$log_file" ] || { echo "null"; return; }
-  jq -rs 'map(select(.type=="result")) | last | .total_cost_usd // null' "$log_file" 2>/dev/null || echo "null"
-}
+# ── get_tokens / get_cost: loaded from test-skill.sh itself ──
+# A hand-kept copy can drift from the real function and still pass, so these are
+# read out of test-skill.sh. Each is a top-level function ending at a bare "}".
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck disable=SC1090
+source <(sed -n -e '/^get_tokens() {$/,/^}$/p' -e '/^get_cost() {$/,/^}$/p' "$SCRIPT_DIR/test-skill.sh")
+if ! declare -F get_tokens >/dev/null || ! declare -F get_cost >/dev/null; then
+  echo "could not load get_tokens/get_cost from test-skill.sh" >&2
+  exit 1
+fi
 
 printf "\n${BOLD}Token and cost extraction${RESET}\n"
 
@@ -320,6 +309,68 @@ NO_RESULT_LOG="$TMP_DIR/noresult.log"
 assert_eq "without a result event, each message counts once" "306 5" "$(get_tokens "$NO_RESULT_LOG")"
 assert_eq "without a result event, cost is null" "null" "$(get_cost "$NO_RESULT_LOG")"
 assert_eq "missing log scores 0 0" "0 0" "$(get_tokens "$TMP_DIR/nope.log")"
+
+# A session can end with a second, short result event (a one-turn follow-up
+# after the main answer). Each event's usage covers only its own part, while the
+# last event's modelUsage covers the whole session, as its total_cost_usd does.
+# This is the shape of a real run that reported 58k tokens for a 432k session.
+TWO_RESULT_LOG="$TMP_DIR/two-results.log"
+{
+  printf '%s\n' '{"type":"result","num_turns":14,"total_cost_usd":0.30,"usage":{"input_tokens":12,"cache_creation_input_tokens":44459,"cache_read_input_tokens":326574,"output_tokens":2382},"modelUsage":{"opus":{"inputTokens":18,"cacheReadInputTokens":326574,"cacheCreationInputTokens":44459,"outputTokens":2382,"costUSD":0.30}}}'
+  printf '%s\n' '{"type":"result","num_turns":1,"total_cost_usd":0.36,"usage":{"input_tokens":2,"cache_creation_input_tokens":923,"cache_read_input_tokens":57109,"output_tokens":391},"modelUsage":{"opus":{"inputTokens":20,"cacheReadInputTokens":383683,"cacheCreationInputTokens":45382,"outputTokens":2773,"costUSD":0.36}}}'
+} > "$TWO_RESULT_LOG"
+assert_eq "two result events: tokens cover the whole session" "429085 2773" "$(get_tokens "$TWO_RESULT_LOG")"
+assert_eq "two result events: cost covers the whole session" "0.36" "$(get_cost "$TWO_RESULT_LOG")"
+
+# A session that used two models (a subagent on another model) is summed.
+TWO_MODEL_LOG="$TMP_DIR/two-models.log"
+printf '%s\n' '{"type":"result","total_cost_usd":0.5,"usage":{"input_tokens":1,"cache_read_input_tokens":10,"output_tokens":5},"modelUsage":{"opus":{"inputTokens":1,"cacheReadInputTokens":10,"cacheCreationInputTokens":0,"outputTokens":5},"haiku":{"inputTokens":100,"cacheReadInputTokens":0,"cacheCreationInputTokens":50,"outputTokens":7}}}' > "$TWO_MODEL_LOG"
+assert_eq "tokens from every model in the session are summed" "161 12" "$(get_tokens "$TWO_MODEL_LOG")"
+
+# Without modelUsage (an older CLI), sum usage across every result event.
+NO_MODEL_USAGE_LOG="$TMP_DIR/no-model-usage.log"
+{
+  printf '%s\n' '{"type":"result","usage":{"input_tokens":10,"cache_read_input_tokens":90,"output_tokens":4}}'
+  printf '%s\n' '{"type":"result","usage":{"input_tokens":1,"cache_read_input_tokens":9,"output_tokens":1}}'
+} > "$NO_MODEL_USAGE_LOG"
+assert_eq "without modelUsage, every result event's usage is summed" "110 5" "$(get_tokens "$NO_MODEL_USAGE_LOG")"
+
+# Run the A/B driver with a stub harness to check the actual cache decision.
+AB_REPO="$TMP_DIR/ab-repo"
+AB_RESULTS="$TMP_DIR/ab-results"
+mkdir -p "$AB_REPO"/{skills,common,hooks,use-cases,.claude-plugin} "$AB_RESULTS"
+cp "$(dirname "$0")/run-ab-test.sh" "$AB_REPO/"
+touch "$AB_REPO"/{skills,common,hooks,use-cases}/.keep "$AB_REPO/.claude-plugin/plugin.json"
+cat > "$AB_REPO/test-skill.sh" <<'STUB'
+#!/usr/bin/env bash
+if [[ " $* " == *" --baseline "* ]]; then
+  echo GREEN >> "$AB_CALLS"
+else
+  echo RED >> "$AB_CALLS"
+  echo '{"token_source":"session_usage"}' > "$2"
+fi
+STUB
+chmod +x "$AB_REPO/test-skill.sh"
+(
+  set -e
+  cd "$AB_REPO"
+  git init -q -b main
+  git add .
+  git -c user.name=test -c user.email=test@example.com commit -qm baseline
+  git rev-parse HEAD > "$AB_RESULTS/baseline-main-sha"
+  echo local >> skills/.keep
+) || exit 1
+echo '{"token_source":"result_event"}' > "$AB_RESULTS/baseline.json"
+run_ab() {
+  : > "$TMP_DIR/ab-calls"
+  AB_CALLS="$TMP_DIR/ab-calls" FUSION_AB_RESULTS_DIR="$AB_RESULTS" \
+    bash "$AB_REPO/run-ab-test.sh" --skip-plugin-manage --skip-deploy 1 > "$TMP_DIR/ab-out" 2>&1 \
+    || { cat "$TMP_DIR/ab-out" >&2; exit 1; }
+}
+run_ab
+assert_eq "old result_event cache reruns RED" $'RED\nGREEN' "$(cat "$TMP_DIR/ab-calls")"
+run_ab
+assert_eq "session_usage cache skips RED" "GREEN" "$(cat "$TMP_DIR/ab-calls")"
 
 # ── check_run_status: mirrors the deploy-mode branch in test-skill.sh ──
 # The single source of truth for a run's verdict. The detail section and the

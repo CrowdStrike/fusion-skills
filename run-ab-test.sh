@@ -162,20 +162,19 @@ if [ "$NO_SKILL" != "1" ] && [ "$FRESH" != "1" ]; then
 
   if [ -f "$BASELINE_JSON" ] && [ -f "$BASELINE_SHA_FILE" ] && [ -n "$CURRENT_BASELINE_SHA" ]; then
     CACHED_SHA=$(cat "$BASELINE_SHA_FILE")
-    # A baseline saved before test-skill.sh read tokens from the result event
-    # double-counted them, so it can't be compared with a new run.
+    # Older baselines did not count session-wide usage consistently.
     if [ "$RELEASE_CHECK" = "1" ] && ! jq -e '[.release_results[]? | select(. != null)] | length > 0' "$BASELINE_JSON" >/dev/null 2>&1; then
       echo "========================================="
       echo "  BASELINE HAS NO RELEASE CHECK"
       echo "========================================="
       echo "  --release-check needs release results for both phases. Re-running RED phase."
       echo ""
-    elif ! jq -e '.token_source == "result_event"' "$BASELINE_JSON" >/dev/null 2>&1; then
+    elif ! jq -e '.token_source == "session_usage"' "$BASELINE_JSON" >/dev/null 2>&1; then
       echo "========================================="
       echo "  OUTDATED BASELINE DETECTED"
       echo "========================================="
-      echo "  The cached baseline counted tokens per streamed message, which"
-      echo "  double-counts. Re-running RED phase."
+      echo "  The cached baseline did not use session-wide token totals."
+      echo "  Re-running RED phase."
       echo ""
     elif [ "$CACHED_SHA" = "$CURRENT_BASELINE_SHA" ]; then
       SKIP_RED=1
