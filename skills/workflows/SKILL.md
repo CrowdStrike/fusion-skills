@@ -73,7 +73,7 @@ Invoke each sub-skill in the same turn as that phase's first command (the Skill 
 **Step 1 — Authoring** (invoke authoring skill): resolve real action IDs, write the YAML, and validate it.
 
 **Step 2 — Deployment** (invoke deployment skill)
-1. Import the validated YAML to the CID (`import_workflows.py`). It checks for an existing workflow of the same name itself; if it reports `DUPLICATE`, re-import with `--replace` instead of renaming.
+1. Import the validated YAML to the CID (`import_workflows.py`). It checks for an existing workflow of the same name itself. If it reports `DUPLICATE` for your own earlier attempt, re-import with `--replace` instead of renaming. If the existing definition is enabled, `--replace` refuses, so ask the user before passing `--force-enabled`: it may be their production workflow.
 2. Release the workflow so it becomes executable (`release_workflow.py`).
 
 **Step 3 — Execution** (invoke execution skill)

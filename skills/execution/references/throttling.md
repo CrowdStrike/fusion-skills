@@ -7,10 +7,11 @@ time window: rather than failing, the action is queued and retried automatically
 until it can proceed. This reference explains what you're seeing and when it
 warrants action.
 
-> Sourced from the CrowdStrike Fusion product team's throttling documentation.
-> The console-visibility details (node state, metadata panel) describe the
-> execution-detail UI; confirm the exact styling against your console, since UI
-> can change.
+> Sourced from the Execution Monitoring page of the Falcon docs
+> (https://docs.crowdstrike.com/access?ft:originId=z9a11c10) and the CrowdStrike
+> Fusion product team's throttling notes. The console-visibility details (node
+> state, metadata panel) describe the execution-detail UI; confirm the exact
+> styling against your console, since UI can change.
 
 ## What throttling is
 
@@ -19,17 +20,21 @@ Throttling is **volume-based pacing**, applied per action:
 - Each action has a limit on how many executions it can perform within a time
   window. Executions under the limit are never throttled; executions beyond it
   are queued and retried.
-- **It retries automatically — no manual step.** A throttled activity is queued
-  and retried after 30 seconds to 3 minutes. If throttled again on retry, it is
-  re-queued. This repeats until the activity succeeds or **6 hours** have passed
-  since the first attempt.
-- **After 6 hours it times out.** An activity still being throttled 6 hours after
-  its first attempt is timed out instead of retried forever. A timed-out activity
-  **does** require a manual retry.
-- **Scope is per action, across the CID** — shared across all workflows in the
-  tenant, not isolated to one workflow. Available volume refreshes on a rolling
-  basis (currently ~every 30 seconds), so instances of the same action are not
-  all throttled at once; some always proceed within each window.
+- **It retries automatically, with no manual step.** A throttled action is
+  retried once capacity is available. The docs give no fixed retry interval or
+  retry count. While it's throttled, its action timeout is extended up to
+  **6 hours**.
+- **After 6 hours it fails.** An action that still can't get capacity within 6
+  hours fails with **"Action throttled and expired."** That one needs a manual
+  retry. The docs say this typically follows sustained, extreme overload, such
+  as a workflow that triggers itself in a loop, or a very high-volume trigger
+  fanning out into an expensive action.
+- **Sustained overload lowers priority.** When a workflow keeps generating far
+  more requests than its limit allows, its throttled actions move to a
+  lower-priority retry path. They still run, but are retried less aggressively.
+- The docs don't say whether the limit is per workflow or shared across the CID.
+  The Execution Monitoring dashboard's **Throttling (informational)** section
+  lists throttled activities and workflows.
 
 Throttling is **not an error** and does not mean a workflow is broken. It is the
 platform staying within a volume limit.
@@ -63,11 +68,13 @@ action is still active and keeps retrying. Only the 6-hour timeout makes it stop
 
 ### Execution-level status
 
-If any action in an execution is currently throttled, the **overall execution
-status** reflects that, so a throttled run is identifiable from the execution log
-rather than looking merely slow. When an execution mixes outcomes, the
-execution-level status is chosen by priority: **failure > throttle > in
-progress** — a failure needs attention, and a throttle explains a delay.
+`Throttled` is an **action** status only. The workflow statuses in the docs are
+Completed, Failed, In progress, and Action required, so a run whose action is
+throttled still reads `In progress` from `get_execution_results.py` and
+`monitor_execution.py`. To see the throttle, read the action's own status in
+`activities[].status` (`--json`), or query the execution log: `status=Throttled`
+appears on `details` records (one per action), never on `summary` records. See
+`execution-log-queries.md`.
 
 ## When to act
 
@@ -93,5 +100,5 @@ progress** — a failure needs attention, and a throttle explains a delay.
 3. One-off throttling → let it retry; it resolves automatically.
 4. Repeated throttling across many runs → treat it as a design issue and pace the
    source (see "When to act").
-5. An activity that hit the **6-hour timeout** needs a **manual retry** — it will
-   not resume on its own.
+5. An action that failed with **"Action throttled and expired"** hit the 6-hour
+   limit and needs a **manual retry**. It will not resume on its own.

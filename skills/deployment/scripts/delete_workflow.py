@@ -79,8 +79,11 @@ def delete_definitions(ids):
     """Delete workflow definitions by ID.
 
     Calls the Workflows delete endpoint. FalconPy returns the standard
-    {body: {resources: [...], errors: [...]}} envelope; ``resources`` lists the
-    IDs actually deleted. Returns (success, message, resources).
+    {body: {resources: [...], errors: [...]}} envelope. On success ``resources``
+    lists the deleted IDs. On an error the API deletes nothing, even though
+    ``resources`` still echoes every requested ID (verified live: one stale ID
+    fails the whole batch with "definition with id ... not found"), so a failed
+    call returns an empty list. Returns (success, message, deleted_ids).
     """
     try:
         client = get_client()
@@ -90,12 +93,27 @@ def delete_definitions(ids):
         errors = body.get("errors", [])
         if errors:
             msg = "; ".join(e.get("message", str(e)) for e in errors)
-            return False, msg, body.get("resources", [])
+            return False, msg, []
         if status and status >= 400:
-            return False, f"API returned status {status}", body.get("resources", [])
+            return False, f"API returned status {status}", []
         return True, "OK", body.get("resources", [])
     except (ConnectionError, RuntimeError, OSError) as exc:
-        return False, str(exc), None
+        return False, str(exc), []
+
+
+def delete_each(ids):
+    """Delete IDs one at a time, so one stale ID doesn't block the rest.
+
+    Returns (deleted_ids, failures) where failures is [(id, message), ...].
+    """
+    deleted, failures = [], []
+    for def_id in ids:
+        ok, msg, resources = delete_definitions([def_id])
+        if ok:
+            deleted.extend(resources or [def_id])
+        else:
+            failures.append((def_id, msg))
+    return deleted, failures
 
 
 def _gather_ids(args):
@@ -191,29 +209,38 @@ def main():
     if not suppress:
         _confirm_or_exit(ids)
 
-    ok, msg, resources = delete_definitions(ids)
+    ok, msg, deleted = delete_definitions(ids)
+    failures = []
+    if not ok and len(ids) > 1:
+        # The API rejects the whole batch when any one ID fails, so retry each
+        # ID on its own and report exactly which ones went.
+        deleted, failures = delete_each(ids)
+        ok = not failures
+        msg = "OK" if ok else "; ".join(f"{i}: {m}" for i, m in failures)
+    elif not ok:
+        failures = [(ids[0], msg)]
 
     if args.json:
         print(json.dumps({
             "requested": ids,
-            "deleted": resources or [],
+            "deleted": deleted,
+            "failed": [{"id": i, "message": m} for i, m in failures],
             "missing": missing,
             "success": ok,
             "message": msg,
         }, indent=2))
         sys.exit(0 if ok else 1)
 
-    if ok:
-        # Report what the API actually deleted (resources), not the request
-        # size — a 200 with empty resources means the IDs were already gone.
-        deleted_count = len(resources or [])
-        print(f"\n  Deleted {deleted_count} workflow definition(s).\n")
-        if deleted_count < len(ids):
-            print(f"    ({len(ids) - deleted_count} requested ID(s) not found / already deleted)")
+    if deleted or ok:
+        # Report what the API deleted, not the request size.
+        print(f"\n  Deleted {len(deleted)} workflow definition(s).\n")
+        if ok and len(deleted) < len(ids):
+            print(f"    (the API confirmed {len(deleted)} of {len(ids)} requested ID(s))")
         for name in missing:
             print(f"    (no match, skipped: {name})")
-    else:
-        print(f"\n  DELETE FAILED: {msg}\n", file=sys.stderr)
+    for def_id, fail_msg in failures:
+        print(f"\n  DELETE FAILED for {def_id}: {fail_msg}", file=sys.stderr)
+    if not ok:
         sys.exit(1)
 
 

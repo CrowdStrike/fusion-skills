@@ -107,10 +107,14 @@ Workflow names must be unique within the tenant. `import_workflows.py` checks th
 ../../scripts/python.sh scripts/query_workflows.py --check-yaml workflows/my-workflow.yaml
 ```
 
-If a duplicate is found, this is almost always your own earlier attempt at the
-same workflow. Iterate in place with `import_workflows.py --replace` (it deletes
-every existing definition with exactly that name, then re-imports; a name that
-differs only in case is left alone and reported as a duplicate). **Do not rename the
+If a duplicate is found and it's your own earlier attempt at the same workflow,
+iterate in place with `import_workflows.py --replace` (it deletes every existing
+definition with exactly that name, then re-imports; a name that differs only in
+case is left alone and reported as a duplicate). If the existing definition is
+**enabled**, `--replace` refuses: it may be the user's production workflow, and
+the replacement imports disabled, so replacing it stops the workflow until
+someone releases it again. Ask the user before re-running with `--replace
+--force-enabled`. **Do not rename the
 workflow to `<name> v2` to get past the check** — a renamed copy leaves the old
 definition orphaned in the CID, and every retry sprawls another dead workflow.
 Keep the name stable across attempts; use `--replace` (or delete the old
@@ -184,10 +188,12 @@ Releasing enables the definition so the Fusion engine runs it against trigger ev
 copy per attempt — do NOT rename-and-reimport to dodge the duplicate check, which
 sprawls the CID with dead definitions. (Note: each `--replace` assigns a new
 definition ID; true in-place update via the PUT endpoint is not currently usable.)
-It exports the old definition before deleting it. If the new import then fails
-(a server-side error can follow a clean validation), it re-imports that export and
-prints `RESTORED previous version (new ID: …)`; if the restore fails too, it prints
-the path of the saved export. The same rollback covers a delete that fails partway
+It exports the old definition (a raw export, so recipients and credential configs
+survive) before deleting it. If the new import then fails (a server-side error can
+follow a clean validation), it re-imports that export and prints `RESTORED previous
+version (new ID: …)`. If the restore fails too, it prints the path of the saved
+export, which can hold email recipients and credential config names, so delete it
+once you've recovered. The same rollback covers a delete that fails partway
 through several same-name copies. A restored or re-imported definition has a new ID
 and is not enabled, so release it before it can run.
 
@@ -203,10 +209,10 @@ All scripts add `common/scripts` to `sys.path` and import `get_client` from the 
 | Script | Purpose | Key flags |
 |--------|---------|-----------|
 | `query_workflows.py` | List, search, and check for existing workflows | `--list`, `--search TERM`, `--check-name NAME`, `--check-yaml FILE...`, `--json` |
-| `import_workflows.py` | Validate, dedupe, and import definitions | `FILE\|DIR...` (positional), `--skip-validate`, `--skip-duplicate-check`, `--replace`, `--json` |
+| `import_workflows.py` | Validate, dedupe, and import definitions | `FILE\|DIR...` (positional), `--skip-validate`, `--skip-duplicate-check`, `--replace`, `--force-enabled`, `--json` |
 | `release_workflow.py` | Release (enable) a definition by ID | `--id DEF_ID` (required), `--json` |
 | `delete_workflow.py` | Delete a definition by ID or exact name | `--id DEF_ID`, `--name NAME` (repeatable), `--yes`, `--json` (requires `--yes`) |
-| `export_workflow.py` | Export a deployed definition back to YAML | `DEF_ID` (positional), `-o FILE`, `--no-sanitize` |
+| `export_workflow.py` | Export a deployed definition back to YAML | `DEF_ID` (positional), `-o FILE`, `--no-sanitize` (keeps recipients and config IDs) |
 
 ### query_workflows.py
 
@@ -251,13 +257,15 @@ Deletes a whole definition via the Workflows delete endpoint (FalconPy
 `delete_definitions`). Use it to remove test, duplicate, or throwaway workflows.
 Deletion is permanent, so it prompts for confirmation unless `--yes` is passed
 (or `FUSION_SKILLS_SUPPRESS_CONFIRM=1` is set for test harnesses). `--json` can't
-prompt, so it refuses to delete without `--yes`. This is the
+prompt, so it refuses to delete without `--yes`. The API rejects a whole batch
+when any one ID is gone, so on a failed batch the script deletes each ID on its
+own and reports which ones went (`deleted`) and which didn't (`failed`). This is the
 supported way to *remove* a workflow — it is **not** a way to *edit* a deployed
 one: to change a workflow, fix the source YAML and re-import (see pitfall 5).
 
 ## Common Pitfalls
 
-1. **Importing a duplicate name.** Names must be unique in the tenant. Always run `query_workflows.py --check-name` (or `--check-yaml`) first. A duplicate import can fail silently or produce an "Unknown error."
+1. **Importing a duplicate name.** Names must be unique in the tenant, ignoring case. `import_workflows.py` checks before importing, and the API itself rejects a duplicate with "A workflow by this name already exists. Try a new name." Keep the name and use `--replace` for your own earlier attempt; don't rename to get past the check.
 
 2. **Importing without validating.** Skipping validation (`--skip-validate`) pushes broken YAML to the API. Never use `--skip-validate` to get past a validation failure — an invalid workflow (for example a bad `trigger.type`) then fails at the API, often as an opaque **500 Internal Server Error** that looks like a server problem but is really a broken definition the local validator would have caught. Fix the workflow and let validation run. `--skip-validate` is only for when you have already validated the same file separately in the same session.
 
@@ -265,7 +273,7 @@ one: to change a workflow, fix the source YAML and re-import (see pitfall 5).
 
 4. **Losing the definition ID.** The import output contains the ID you need for release and execution. Capture it; re-finding it later means a `query_workflows.py --search` round-trip.
 
-5. **Wrong API scope.** Import and release require the Workflow scope with **write** access. A read-only client lists workflows fine but fails on import/release with a permissions error.
+5. **Wrong API scope.** Import, release, and delete require the Workflow scope with **Write** access, and export and listing need **Read**. A read-only client lists workflows fine but fails on import/release with a permissions error.
 
 6. **Editing the deployed copy, not the source.** Re-importing an edited YAML creates a new definition (or trips the duplicate check). Treat the local YAML as the source of truth; re-import to update, and remember the new definition is disabled again until re-released. Never try to patch a deployed definition in place through the raw workflow update API **or a hand-rolled inline FalconPy call** (`update_definition` in a `python - <<EOF` snippet) — that path is not part of this skill and looping edits against it just returns 500s. (Deleting a whole workflow is fine — use `delete_workflow.py`.)
 

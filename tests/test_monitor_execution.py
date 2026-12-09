@@ -17,7 +17,7 @@ class TestMonitor:
         mock_client = MagicMock()
         mock_client.execution_results.return_value = {
             "status_code": 200,
-            "body": {"resources": [{"status": "Succeeded", "output": {"k": "v"}}], "errors": []},
+            "body": {"resources": [{"status": "Succeeded", "output_data": {"k": "v"}}], "errors": []},
             "headers": {},
         }
         monkeypatch.setattr(get_execution_results, "get_client", lambda: mock_client)
@@ -125,7 +125,7 @@ class TestMain:
         monkeypatch.setattr(
             monitor_execution,
             "monitor",
-            lambda *_a, **_k: {"status": "Succeeded", "output": {"done": True}},
+            lambda *_a, **_k: {"status": "Succeeded", "output_data": {"done": True}},
         )
         with pytest.raises(SystemExit) as exc:
             monitor_execution.main()
@@ -145,7 +145,7 @@ class TestMain:
         monkeypatch.setattr(
             monitor_execution,
             "monitor",
-            lambda *_a, **_k: {"status": "Completed", "output": {"done": True}},
+            lambda *_a, **_k: {"status": "Completed", "output_data": {"done": True}},
         )
         with pytest.raises(SystemExit) as exc:
             monitor_execution.main()
@@ -188,7 +188,7 @@ class TestMain:
         monkeypatch.setattr(
             monitor_execution,
             "monitor",
-            lambda *_a, **_k: {"status": "Succeeded", "output": {"a": 1}},
+            lambda *_a, **_k: {"status": "Succeeded", "output_data": {"a": 1}},
         )
         with pytest.raises(SystemExit) as exc:
             monitor_execution.main()
