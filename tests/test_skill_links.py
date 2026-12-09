@@ -54,9 +54,10 @@ def test_link_targets_exist():
 
 _USE_CASES = os.path.join(_ROOT, "use-cases")
 # A code-span path a use case resolves relative to its own directory: one that
-# climbs out with ../, or one that starts with references/ (which never exists
-# under use-cases/, so it is always a path written as if from a skill dir).
-_RELATIVE_SPAN = re.compile(r"`((?:\.\./|references/)[^`\s]+\.(?:md|ya?ml))`")
+# climbs out with ../, or one that starts with references/ or examples/ (neither
+# exists under use-cases/, so it is always a path written as if from a skill
+# dir). A repo-root path such as skills/authoring/examples/... isn't matched.
+_RELATIVE_SPAN = re.compile(r"`((?:\.\./|references/|examples/)[^`\s]+\.(?:md|ya?ml))`")
 
 
 def _use_case_paths():

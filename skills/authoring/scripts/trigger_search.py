@@ -261,20 +261,28 @@ def search_trigger_fields(category):
     ]
 
 
-# Scalar fields the trigger API advertises but the release validator rejects as
-# an unknown variable (confirmed live). Keyed by category. validate.py carries
-# the matching guard (NGSIEM_REJECTED_TRIGGER_FIELDS). List-of-object fields
-# such as MitreAttack and EDRs are printed as lists, not dotted paths, so they
-# aren't listed here.
+# Fields the trigger API advertises but the release validator rejects as an
+# unknown variable (confirmed live). Keyed by category. validate.py carries the
+# matching guards (NGSIEM_REJECTED_TRIGGER_FIELDS, RECON_REJECTED_EDR_FIELDS).
+# Other list-of-object fields such as MitreAttack are printed as lists to map,
+# not dotted paths, so they aren't listed here. Recon EDRs is listed because
+# mapping it doesn't help: its records are partial or missing on many
+# notifications, so read them with the Get exposed data records action.
 RELEASE_REJECTED_FIELDS = {
     "Investigatable/NGSIEM": frozenset({
         "Trigger.Detection.Description",
+    }),
+    "ReconNotification": frozenset({
+        "Trigger.ReconNotification.EDRs",
     }),
 }
 
 # Where to get a rejected field's data instead, per category.
 RELEASE_REJECTED_HINTS = {
     "Investigatable/NGSIEM": "Hydrate this from the detection instead.",
+    "ReconNotification": (
+        "Use the Get exposed data records from a Recon notification action instead."
+    ),
 }
 
 

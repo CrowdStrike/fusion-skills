@@ -146,16 +146,46 @@ conditions:
         issues = validate.structural_check(str(f))
         assert any("invalid id" in i.lower() for i in issues)
 
-    def test_uppercase_placeholder_id_rejected(self, tmp_path):
-        """An UPPER_SNAKE token (the common placeholder shape) is still rejected."""
+    @pytest.mark.parametrize("action_id,message", [
+        # An UPPER_SNAKE token (the common placeholder shape).
+        ("VIRUSTOTAL_CONFIG_ID", "invalid id"),
+        # The JSON model's placeholder activity: imports, then fails release.
+        ("placeholder", "placeholder id"),
+    ])
+    def test_placeholder_action_id_rejected(self, tmp_path, action_id, message):
         f = tmp_path / "placeholder_id.yaml"
-        f.write_text(
-            VALID_WORKFLOW.replace(
-                "aabbccdd11223344aabbccdd11223344", "VIRUSTOTAL_CONFIG_ID"
-            )
-        )
+        f.write_text(VALID_WORKFLOW.replace("aabbccdd11223344aabbccdd11223344", action_id))
         issues = validate.structural_check(str(f))
-        assert any("invalid id" in i.lower() for i in issues)
+        assert any(message in i.lower() and i.startswith("ERROR") for i in issues)
+
+    @pytest.mark.parametrize("where", ["cel_expression", "comment"])
+    def test_placeholder_cel_flagged_only_in_an_expression(self, tmp_path, where):
+        """cs.placeholder.new(...) releases, so it must be caught here. A
+        mention in a YAML comment is not an expression."""
+        expr = "cs.placeholder.new('x') == 'x'" if where == "cel_expression" else "data['ip'] != null"
+        note = "  # never ship cs.placeholder.new(...)" if where == "comment" else ""
+        f = tmp_path / "placeholder_cel.yaml"
+        f.write_text(f"""\
+# Header
+name: Placeholder CEL
+trigger:
+  type: On demand
+  next:
+    - gate
+actions:
+  Start:
+    id: aabbccdd11223344aabbccdd11223344
+    name: Print data
+    properties:
+      text_data: hi
+conditions:
+  gate:
+    next:
+      - Start
+    cel_expression: "{expr}"{note}
+""")
+        flagged = any("cs.placeholder.new" in i for i in validate.structural_check(str(f)))
+        assert flagged is (where == "cel_expression")
 
     def test_long_hex_action_id_accepted(self, tmp_path):
         """A real id longer than 32 hex (e.g. an RTR action) is accepted."""
@@ -333,7 +363,7 @@ actions:
     def test_valid_trigger_types_accepted(self, tmp_path):
         # Inbound webhook is covered separately by test_inbound_webhook_trigger_accepted
         # (it has a distinct webhook_config shape and no event field).
-        for trigger_type in ("Signal", "Scheduled", "SubModel"):
+        for trigger_type in ("Signal", "Scheduled"):
             f = tmp_path / f"trigger_{trigger_type}.yaml"
             content = VALID_WORKFLOW.replace("type: On demand", f"type: {trigger_type}")
             # Signal and Scheduled triggers must also carry an 'event' field, so
@@ -351,6 +381,16 @@ actions:
             issues = validate.structural_check(str(f))
             assert not any("invalid trigger type" in i.lower() for i in issues)
             assert not any("missing an 'event'" in i for i in issues)
+
+    def test_submodel_trigger_rejected_with_on_demand_advice(self, tmp_path):
+        # Imports and passes the dry run, then fails release (confirmed live).
+        # Pre-flight stops validate_file first, so the advice has to be there.
+        f = tmp_path / "submodel.yaml"
+        f.write_text(VALID_WORKFLOW.replace("type: On demand", "type: SubModel"))
+        passed, messages = validate.validate_file(str(f), preflight_only=True)
+        assert not passed
+        assert any("SubModel" in m and "'On demand'" in m for m in messages)
+        assert validate.SUBMODEL_TRIGGER_ERROR in validate.structural_check(str(f))
 
     def test_inbound_webhook_trigger_accepted(self, tmp_path):
         # Inbound webhook is the fifth valid trigger.type. It has no 'event'
@@ -388,50 +428,6 @@ actions:
         f.write_text(content)
         issues = validate.structural_check(str(f))
         assert not any("missing an 'event'" in i for i in issues)
-
-    @staticmethod
-    def _signal_workflow(event, pinned, reads_trigger):
-        device_id = "${data['Trigger.Detection.DetectionID']}" if reads_trigger else "abc"
-        pin = "\n  version_constraint: ~1" if pinned else ""
-        return f"""\
-# Created by the CrowdStrike Falcon Fusion authoring skill
-name: Test Workflow
-trigger:
-  type: Signal
-  event: {event}
-  name: Detection{pin}
-  next:
-    - ContainHost
-actions:
-  ContainHost:
-    id: aabbccdd11223344aabbccdd11223344
-    name: Contain device
-    properties:
-      device_id: {device_id}
-output_fields: []
-"""
-
-    def _pin_issues(self, tmp_path, **kwargs):
-        f = tmp_path / "signal_pin.yaml"
-        f.write_text(self._signal_workflow(**kwargs))
-        return [i for i in validate.structural_check(str(f)) if "no version_constraint" in i]
-
-    def test_unpinned_ngsiem_trigger_reading_trigger_fields_errors(self, tmp_path):
-        # Confirmed live: release fails without the trigger's version_constraint.
-        issues = self._pin_issues(tmp_path, event="Investigatable/NGSIEM", pinned=False, reads_trigger=True)
-        assert len(issues) == 1 and issues[0].startswith("ERROR")
-
-    def test_pinned_ngsiem_trigger_passes(self, tmp_path):
-        assert not self._pin_issues(tmp_path, event="Investigatable/NGSIEM", pinned=True, reads_trigger=True)
-
-    def test_unpinned_trigger_that_reads_no_trigger_fields_passes(self, tmp_path):
-        # Releases either way when nothing reads a Trigger.* field.
-        assert not self._pin_issues(tmp_path, event="Investigatable/NGSIEM", pinned=False, reads_trigger=False)
-
-    def test_unpinned_other_signal_trigger_only_warns(self, tmp_path):
-        # Not confirmed beyond NG-SIEM, so other Signal events get a warning.
-        issues = self._pin_issues(tmp_path, event="PhishingEmail/MicrosoftO365", pinned=False, reads_trigger=True)
-        assert len(issues) == 1 and issues[0].startswith("WARNING")
 
     @staticmethod
     def _ondemand_workflow(ref):
@@ -477,14 +473,12 @@ output_fields: []
         # Only names declared as parameters are checked.
         assert not self._prefix_issues(tmp_path, "${data['Trigger.device_id_other']}")
 
-    def test_non_signal_trigger_needs_no_event(self, tmp_path):
-        # On demand / SubModel triggers do not require an event field.
-        # (Signal and Scheduled DO — covered by their own tests.)
-        for trigger_type in ("On demand", "SubModel"):
-            f = tmp_path / f"noevent_{trigger_type.replace(' ', '_')}.yaml"
-            f.write_text(VALID_WORKFLOW.replace("type: On demand", f"type: {trigger_type}"))
-            issues = validate.structural_check(str(f))
-            assert not any("missing an 'event'" in i for i in issues)
+    def test_on_demand_trigger_needs_no_event(self, tmp_path):
+        # Signal and Scheduled triggers need an event field (their own tests).
+        f = tmp_path / "noevent_on_demand.yaml"
+        f.write_text(VALID_WORKFLOW)
+        issues = validate.structural_check(str(f))
+        assert not any("missing an 'event'" in i for i in issues)
 
     def test_scheduled_trigger_missing_event(self, tmp_path):
         # A Scheduled trigger with no 'event' field must fail — the import API
@@ -708,6 +702,47 @@ conditions:
         issues = validate.structural_check(str(f))
         assert not any("has no match expression" in i for i in issues)
 
+    def test_condition_with_else_and_no_expression_fails(self, tmp_path):
+        # Imports and passes the dry run, then breaks the workflow list API for
+        # the whole CID until deleted (confirmed live), so it must never import.
+        content = """\
+# Header
+name: Else without expression
+trigger:
+  type: On demand
+  next:
+    - is_csv
+actions:
+  MatchAction:
+    id: aabbccdd11223344aabbccdd11223344
+    name: Print data
+    properties:
+      text_data: hi
+  DefaultAction:
+    id: aabbccdd11223344aabbccdd11223344
+    name: Print data
+    properties:
+      text_data: bye
+conditions:
+  is_csv:
+    next:
+      - MatchAction
+    else:
+      - DefaultAction
+"""
+        f = tmp_path / "else_no_expression.yaml"
+        f.write_text(content)
+        issues = validate.structural_check(str(f))
+        assert any("'is_csv'" in i and "workflow list" in i and i.startswith("ERROR") for i in issues)
+
+    @pytest.mark.parametrize("conditions", ["conditions: []\n", "conditions:\n  stray: text\n"])
+    def test_malformed_conditions_are_skipped(self, tmp_path, conditions):
+        # A non-mapping conditions block, or a condition that isn't a mapping,
+        # gets no condition error (the shape checks report it instead).
+        f = tmp_path / "malformed_conditions.yaml"
+        f.write_text(VALID_WORKFLOW + conditions)
+        assert not any("match expression" in i for i in validate.structural_check(str(f)))
+
     def test_gated_condition_with_expression_passes(self, tmp_path):
         # A gated branch with a cel_expression (and no default) is valid.
         content = """\
@@ -924,12 +959,11 @@ output_fields: []
         issues = validate.structural_check(str(f))
         assert any("nonexistent_param" in i for i in issues)
 
-    def test_loop_input_signal_trigger_namespace_not_flagged(self, tmp_path):
-        # A Signal trigger exposes event fields under Trigger.Category.* /
-        # Trigger.Detection.* rather than in parameters.properties. A loop that
-        # iterates over such a field (e.g. a phishing playbook looping over
-        # Trigger.Category.PhishingEmail.ToEmails) is valid at release, so it must
-        # NOT be flagged as a missing trigger parameter.
+    def test_loop_input_signal_trigger_field_not_flagged(self, tmp_path):
+        # A Signal trigger exposes event fields under Trigger.* rather than in
+        # parameters.properties. A loop over one (the shipped phishing playbook
+        # loops over the unpinned Trigger.Category.PhishingEmail.ToEmails) must
+        # not be flagged as a missing trigger parameter.
         f = tmp_path / "signal_loop.yaml"
         content = """\
 # Header
@@ -937,7 +971,6 @@ name: Signal trigger loop over event field
 trigger:
   type: Signal
   event: PhishingEmail/MicrosoftO365
-  version_constraint: ~1
   next:
     - Loop
 actions: {}
@@ -956,7 +989,8 @@ loops:
 """
         f.write_text(content)
         issues = validate.structural_check(str(f))
-        assert not any("Trigger.Category.PhishingEmail" in i for i in issues)
+        assert not any("for.input" in i for i in issues)
+        assert not any(i.startswith("ERROR") and "Trigger." in i for i in issues)
         assert not any("for.input" in i for i in issues)
 
     def test_unclosed_data_reference(self, tmp_path):
@@ -2913,6 +2947,8 @@ actions:
         ("Investigatable/NGSIEM", "Trigger.Detection.MitreAttack.Tactic"),
         ("Investigatable/EPP", "Trigger.Detection.EPP.Process.AssociatedFiles.SHA256"),
         ("Case/Created", "Trigger.Case.Alerts.ID"),
+        # From the catalog scan, not the original hand-written list.
+        ("PhishingEmail/MicrosoftO365", "Trigger.PhishingEmail.InternetHeaders.HeaderKey"),
     ])
     def test_dotted_path_into_list_of_objects_flagged(self, tmp_path, event, ref):
         """A dotted path into a `complex` trigger field fails release on any
@@ -2938,15 +2974,24 @@ actions:
         issues = validate.structural_check(str(f))
         assert any("list of objects" in i and ".map(" in i for i in issues)
 
-    def test_mapped_list_of_objects_passes(self, tmp_path):
-        """Reading the list and mapping it releases (confirmed live)."""
-        f = tmp_path / "complex_mapped.yaml"
-        f.write_text("""\
+    @pytest.mark.parametrize("value,flagged", [
+        # Confirmed live: the data['...'] form releases with a list method...
+        ("${data['Trigger.Case.Alerts'].map(a, a.ID)}", False),
+        ("${data['Trigger.Case.Alerts'].size()}", False),
+        # ...and the bare form fails release.
+        ("${Trigger.Case.Alerts.map(a, a.ID)}", True),
+        ("${Trigger.Case.Alerts.size()}", True),
+        # A loop's current item, not a dotted read.
+        ("${data['Trigger.Case.Alerts.#']}", False),
+    ])
+    def test_list_of_objects_read_forms(self, tmp_path, value, flagged):
+        f = tmp_path / "complex_forms.yaml"
+        f.write_text(f"""\
 # Header
 name: Test
 trigger:
   type: Signal
-  event: Investigatable/NGSIEM
+  event: Case
   version_constraint: ~1
   next:
     - Log
@@ -2956,10 +3001,10 @@ actions:
     name: Write to log repo
     properties:
       custom_json:
-        tactics: ${data['Trigger.Detection.MitreAttack'].map(m, m.Tactic)}
+        value: "{value}"
 """)
         issues = validate.structural_check(str(f))
-        assert not any("list of objects" in i for i in issues)
+        assert any("list of objects" in i for i in issues) is flagged
 
     def test_recon_edr_trigger_field_flagged(self, tmp_path):
         """EDRs.Email/HostName are advertised by trigger discovery but release
@@ -2988,6 +3033,9 @@ actions:
         assert any("EDRs.Email" in i and "ERROR" in i for i in issues)
         assert any("EDRs.HostName" in i and "ERROR" in i for i in issues)
         assert any("Get exposed data records" in i for i in issues)
+        # The generic list-of-objects hint would tell the author to map EDRs,
+        # which contradicts the advice above.
+        assert not any("list of objects" in i for i in issues)
 
     def test_recon_edr_guard_scoped_to_recon_trigger(self, tmp_path):
         """The guard only runs for workflows on the Recon notification trigger."""
@@ -3280,9 +3328,17 @@ actions:
         issues = validate.structural_check(str(f))
         assert any("pinned" in i and "Trigger.Category.*" in i for i in issues)
 
-    @pytest.mark.parametrize("auth,flagged", [(None, True), ("UseExisting", False), ("CreateNew", False)])
+    @pytest.mark.parametrize("auth,flagged", [
+        (None, True),
+        ("UseExisting\n      config_id: 0123456789abcdef0123456789abcdef\n      config_name: Alerts Read", False),
+        ("UseExisting\n      config_id: FALCON_CONFIG_ID\n      config_name: Alerts Read", True),
+        ("UseExisting\n      config_id: 0123456789abcdef0123456789abcdef", True),
+        ("CreateNew", False),
+    ])
     def test_crowdstrike_http_request_needs_authentication(self, tmp_path, auth, flagged):
-        """Without UseExisting/CreateNew it releases, then every run fails (confirmed live)."""
+        """Without UseExisting/CreateNew it releases, then every run fails
+        (confirmed live). UseExisting needs the saved credential's real 32-hex
+        config_id and its config_name."""
         auth_line = f"      authentication_option: {auth}\n" if auth else ""
         f = tmp_path / "cs_http.yaml"
         f.write_text(f"""\
@@ -3305,43 +3361,17 @@ actions:
         request_url: https://api.us-2.crowdstrike.com/alerts/queries/alerts/v2
 """)
         issues = validate.structural_check(str(f))
-        assert any("authentication_option" in i for i in issues) is flagged
+        assert any("CrowdStrike HTTP Request" in i and i.startswith("ERROR") for i in issues) is flagged
 
-    def test_namespace_named_in_a_comment_is_ignored(self, tmp_path):
-        """trigger_search.py's Signal example explains the unpinned namespace in
-        a comment; that must not count as a reference."""
-        f = tmp_path / "ns_comment.yaml"
-        f.write_text("""\
-# Header
-name: Test
-trigger:
-  type: Signal
-  event: Investigatable/NGSIEM
-  version_constraint: ~1   # unpinned exposes Trigger.Category.* instead
-  next:
-    - Log
-actions:
-  Log:
-    id: 04c59ceb6dff9e6cd89e5f5cf13121ab
-    name: Write to log repo
-    properties:
-      custom_json:
-        value: ${data['Trigger.Detection.DetectionID']}
-""")
-        assert not any("Trigger.Category" in i for i in validate.structural_check(str(f)))
-
-    @pytest.mark.parametrize("pin,ref,flagged", [
-        (None, "Trigger.Category.Investigatable.InvestigatableID", False),
-        (None, "Trigger.Detection.DetectionID", True),
-        ("~0", "Trigger.Detection.DetectionID", True),
-        ("~1", "Trigger.Detection.DetectionID", False),
-        ("~1", "Trigger.Category.Investigatable.InvestigatableID", True),
+    @pytest.mark.parametrize("pin,comment,ref", [
+        # trigger_search.py's Signal example explains the other namespace in a
+        # comment. Neither direction may count it as a reference.
+        ("~1", "unpinned exposes Trigger.Category.* instead", "Trigger.Detection.DetectionID"),
+        (None, "~1 exposes Trigger.Detection.*", "Trigger.Category.Investigatable.InvestigatableID"),
     ])
-    def test_trigger_pin_selects_namespace(self, tmp_path, pin, ref, flagged):
-        """Confirmed live on NG-SIEM: unpinned reads Trigger.Category.*, ~1 reads
-        Trigger.Detection.*, and the other form fails release."""
-        pin_line = f"  version_constraint: {pin}\n" if pin else ""
-        f = tmp_path / "ns.yaml"
+    def test_namespace_named_in_a_comment_is_ignored(self, tmp_path, pin, comment, ref):
+        pin_line = f"  version_constraint: {pin}   # {comment}\n" if pin else f"  # {comment}\n"
+        f = tmp_path / "ns_comment.yaml"
         f.write_text(f"""\
 # Header
 name: Test
@@ -3358,8 +3388,105 @@ actions:
       custom_json:
         value: ${{data['{ref}']}}
 """)
+        assert not any(i.startswith("ERROR") for i in validate.structural_check(str(f)))
+
+    @pytest.mark.parametrize("event,pin,ref,flagged", [
+        ("Investigatable/NGSIEM", None, "Trigger.Category.Investigatable.InvestigatableID", False),
+        ("Investigatable/NGSIEM", None, "Trigger.Detection.DetectionID", True),
+        ("Investigatable/NGSIEM", "~0", "Trigger.Detection.DetectionID", True),
+        ("Investigatable/NGSIEM", "~1", "Trigger.Detection.DetectionID", False),
+        ("Investigatable/NGSIEM", "~1", "Trigger.Category.Investigatable.InvestigatableID", True),
+        ("Investigatable/NGSIEM", None, "Trigger.SourceEventURL", False),
+        ("Investigatable/NGSIEM", "~1", "Trigger.ObservedTime", False),
+        ("ZeroTrust/HostScoreChange", "~0", "Trigger.ZeroTrust.HostScoreChange.OverallScore", True),
+        ("ZeroTrust/HostScoreChange", None, "Trigger.ZeroTrust.HostScoreChange.OverallScore", True),
+        ("ZeroTrust/HostScoreChange", "~0",
+         "Trigger.Category.ZeroTrust.EventType.HostScoreChange.OverallScore", False),
+        ("Case", None, "Trigger.Case.Name", True),
+        ("WorkflowExecution", "~1", "Trigger.WorkflowExecution.DefinitionID", False),
+    ])
+    def test_trigger_pin_selects_namespace(self, tmp_path, event, pin, ref, flagged):
+        """Confirmed live on each of these triggers: unpinned and ~0 expose only
+        Trigger.Category.* and the common fields, ~1 exposes the event's own
+        namespace, and reading the other form fails release."""
+        pin_line = f"  version_constraint: {pin}\n" if pin else ""
+        f = tmp_path / "ns.yaml"
+        f.write_text(f"""\
+# Header
+name: Test
+trigger:
+  type: Signal
+  event: {event}
+{pin_line}  next:
+    - Log
+actions:
+  Log:
+    id: 04c59ceb6dff9e6cd89e5f5cf13121ab
+    name: Write to log repo
+    properties:
+      custom_json:
+        value: ${{data['{ref}']}}
+""")
         issues = [i for i in validate.structural_check(str(f)) if i.startswith("ERROR")]
-        assert any("Trigger.Category" in i and "Trigger.Detection" in i for i in issues) is flagged
+        assert any("Trigger.Category" in i for i in issues) is flagged
+
+    @pytest.mark.parametrize("value,comment", [
+        # A '#' inside a quoted string or an HTML color must not hide the
+        # reference after it.
+        ("\"Detection #${data['Trigger.Category.Investigatable.InvestigatableID']}\"", ""),
+        ("\"<p style='color: #333'>${data['Trigger.Category.Investigatable.InvestigatableID']}</p>\"", ""),
+        ("\"<p style='color: #333'>${data['Trigger.Case.Alerts.ID']}</p>\"", "case"),
+    ])
+    def test_reference_after_a_quoted_hash_is_still_read(self, tmp_path, value, comment):
+        event = "Case" if comment == "case" else "Investigatable/NGSIEM"
+        f = tmp_path / "ns_hash.yaml"
+        f.write_text(f"""\
+# Header
+name: Test
+trigger:
+  type: Signal
+  event: {event}
+  version_constraint: ~1
+  next:
+    - Log
+actions:
+  Log:
+    id: 04c59ceb6dff9e6cd89e5f5cf13121ab
+    name: Write to log repo
+    properties:
+      custom_json:
+        value: {value}
+""")
+        expected = "list of objects" if comment == "case" else "Trigger.Category"
+        assert any(expected in i for i in validate.structural_check(str(f)))
+
+    @pytest.mark.parametrize("pin,text", [
+        ("~1", "Old docs mentioned Trigger.Category.Investigatable fields"),
+        (None, "Pinned triggers read Trigger.Detection.* instead"),
+    ])
+    def test_namespace_named_in_prose_is_ignored(self, tmp_path, pin, text):
+        """Text outside ${...} (a description, an email body) isn't a reference."""
+        pin_line = f"  version_constraint: {pin}\n" if pin else ""
+        ref = "Trigger.Detection.Name" if pin else "Trigger.Category.Investigatable.Name"
+        f = tmp_path / "ns_prose.yaml"
+        f.write_text(f"""\
+# Header
+name: Test
+description: {text}
+trigger:
+  type: Signal
+  event: Investigatable/EPP
+{pin_line}  next:
+    - Log
+actions:
+  Log:
+    id: 04c59ceb6dff9e6cd89e5f5cf13121ab
+    name: Write to log repo
+    properties:
+      custom_json:
+        value: "{text} ${{data['{ref}']}}"
+""")
+        assert not any(i.startswith("ERROR") for i in validate.structural_check(str(f)))
 
     def test_base_investigatable_namespace_passes(self, tmp_path):
         f = tmp_path / "base_investigatable.yaml"

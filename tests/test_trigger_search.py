@@ -357,23 +357,22 @@ class TestTriggerFields:
         assert "(list of objects)" in out
         assert ".map(" in out
 
-    def test_fields_flags_release_rejected_description_on_ngsiem(
-        self, monkeypatch, capsys
+    @pytest.mark.parametrize("category,path,hint", [
+        ("Investigatable/NGSIEM", "Trigger.Detection.Description", "Hydrate"),
+        ("ReconNotification", "Trigger.ReconNotification.EDRs", "Get exposed data records"),
+    ])
+    def test_fields_flags_release_rejected_field(
+        self, monkeypatch, capsys, category, path, hint
     ):
         monkeypatch.setattr(
             trigger_search,
             "search_trigger_fields",
-            lambda cat: [
-                {"path": "Trigger.Detection.Description",
-                 "type": "string", "display": "Description"},
-            ],
+            lambda cat: [{"path": path, "type": "string", "display": ""}],
         )
-        monkeypatch.setattr(
-            "sys.argv",
-            ["trigger_search.py", "--fields", "Investigatable/NGSIEM"],
-        )
+        monkeypatch.setattr("sys.argv", ["trigger_search.py", "--fields", category])
         trigger_search.main()
-        assert "NOT release-valid" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "NOT release-valid" in out and hint in out
 
     def test_fields_no_reject_note_off_ngsiem(self, monkeypatch, capsys):
         # A field rejected on NG-SIEM is not flagged under a different category.
