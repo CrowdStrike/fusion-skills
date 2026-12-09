@@ -9,37 +9,45 @@ import create_lookup
 
 
 class TestValidateFile:
-    """Test file validation logic."""
+    """The local file only has to exist; the remote name decides the type."""
 
     def test_file_not_found(self):
         ok, msg = create_lookup.validate_file("/nonexistent/file.csv")
         assert not ok
         assert "not found" in msg.lower()
 
-    def test_valid_csv(self, tmp_path):
-        f = tmp_path / "test.csv"
+    def test_existing_file_passes_whatever_its_extension(self, tmp_path):
+        f = tmp_path / "export.tmp"
         f.write_text("a,b\n1,2\n")
         ok, _msg = create_lookup.validate_file(str(f))
         assert ok
 
-    def test_valid_json(self, tmp_path):
-        f = tmp_path / "test.json"
-        f.write_text('[{"a": 1}]')
-        ok, _msg = create_lookup.validate_file(str(f))
+
+class TestValidateRemoteName:
+    """The remote name is checked against the API's rules before upload."""
+
+    @pytest.mark.parametrize("name", ["blocklist.csv", "users.json", "Mixed_Case-1.csv"])
+    def test_accepts_csv_and_json(self, name):
+        ok, _msg = create_lookup.validate_remote_name(name)
         assert ok
 
-    def test_valid_txt(self, tmp_path):
-        f = tmp_path / "test.txt"
-        f.write_text("data")
-        ok, _msg = create_lookup.validate_file(str(f))
-        assert ok
-
-    def test_unexpected_extension(self, tmp_path):
-        f = tmp_path / "test.xlsx"
-        f.write_text("data")
-        ok, msg = create_lookup.validate_file(str(f))
+    @pytest.mark.parametrize("name", ["notes.txt", "BLOCKLIST.CSV", "blocklist", "data.xlsx"])
+    def test_rejects_other_extensions(self, name):
+        ok, msg = create_lookup.validate_remote_name(name)
         assert not ok
-        assert "unexpected" in msg.lower()
+        assert ".csv or .json" in msg
+
+    @pytest.mark.parametrize("name", ["cs_feed.csv", "CS_LOOKUPS_x.csv", "aid_map.csv",
+                                      "ffc_rules.json", "Platform_list.csv"])
+    def test_rejects_reserved_prefixes(self, name):
+        ok, msg = create_lookup.validate_remote_name(name)
+        assert not ok
+        assert "reserved prefix" in msg
+
+    def test_rejects_a_path(self):
+        ok, msg = create_lookup.validate_remote_name("dir/blocklist.csv")
+        assert not ok
+        assert "path" in msg
 
 
 class TestCreateLookup:
@@ -101,7 +109,9 @@ class TestCreateLookup:
         create_lookup.create_lookup(str(f))
         assert captured["filename"] == "blocklist.csv"
 
-    def test_custom_filename_and_no_search_domain(self, tmp_path, monkeypatch, fake_credentials):
+    @pytest.mark.parametrize("kwargs, expected", [({}, "all"), ({"search_domain": "falcon"}, "falcon")])
+    def test_sends_filename_and_search_domain(self, tmp_path, monkeypatch, fake_credentials,
+                                              kwargs, expected):
         f = tmp_path / "data.csv"
         f.write_text("a,b\n1,2\n")
         captured = {}
@@ -112,12 +122,12 @@ class TestCreateLookup:
 
         mock_client = type("Mock", (), {"create_lookup_file": _create})()
         monkeypatch.setattr(create_lookup, "get_ngsiem_client", lambda: mock_client)
-        success, _msg = create_lookup.create_lookup(str(f), filename="remote.csv")
+        success, _msg = create_lookup.create_lookup(str(f), filename="remote.csv", **kwargs)
         assert success
         assert captured["filename"] == "remote.csv"
-        # A lookup must NOT be scoped to a search domain, or CQL match() cannot
-        # resolve it. Regression guard: never send search_domain.
-        assert "search_domain" not in captured
+        # match() finds a lookup only in the repository the query runs in, so
+        # the repository is always sent explicitly ("all" unless asked).
+        assert captured["search_domain"] == expected
 
 
 class TestMain:
@@ -164,3 +174,16 @@ class TestMain:
         assert exc.value.code == 1
         out = json.loads(capsys.readouterr().out)
         assert out["success"] is False
+
+    @pytest.mark.parametrize("name", ["notes.txt", "cs_feed.csv"])
+    def test_main_rejects_bad_remote_name_before_upload(self, tmp_path, monkeypatch, capsys, name):
+        f = tmp_path / "data.csv"
+        f.write_text("a,b\n1,2\n")
+        monkeypatch.setattr(create_lookup, "get_ngsiem_client",
+                            lambda: pytest.fail("must not call the API"))
+        monkeypatch.setattr(sys, "argv",
+                            ["create_lookup.py", "--file", str(f), "--name", name, "--json"])
+        with pytest.raises(SystemExit) as exc:
+            create_lookup.main()
+        assert exc.value.code == 1
+        assert json.loads(capsys.readouterr().out)["success"] is False

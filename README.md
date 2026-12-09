@@ -63,7 +63,7 @@ done
 
 ### Credentials
 
-These skills authenticate with a Falcon API client. In the console, go to **Support and resources** > **Client Management** > **Create API client**, grant the **Workflow** scope (read and write), and, for the `lookup-files` skill, also **NGSIEM Lookup Files** (read and write). Copy the client ID and secret shown once on creation, then configure them below.
+These skills authenticate with a Falcon API client. In the console, go to **Support and resources** > **Resources and tools** > **Client Management** and click **Create API client** (it takes the Falcon Administrator role). Grant the **Workflow** scope (read and write), and, for the `lookup-files` skill, also **NGSIEM Lookup Files** (read and write). Copy the client ID and secret shown once on creation, then configure them below.
 
 Configure credentials once. Run the interactive setup skill — it writes a profile to `~/.cache/crowdstrike-falcon-fusion/credentials.toml`:
 
@@ -76,8 +76,10 @@ For CI or a one-off override, set environment variables instead:
 ```bash
 export FALCON_CLIENT_ID=your_client_id_here
 export FALCON_CLIENT_SECRET=your_client_secret_here
-# Optional on US-1, US-2, and EU-1 (FalconPy discovers the region). Set it for any other cloud, such as US-3 or GovCloud:
-# export FALCON_BASE_URL=https://api.us-3.crowdstrike.com  # US-GOV-1: https://api.laggar.gcw.crowdstrike.com
+# Optional on US-1, US-2, and EU-1 (FalconPy discovers the region). Set it for any other cloud:
+# export FALCON_BASE_URL=https://api.us-3.crowdstrike.com
+#   US-GOV-1: https://api.laggar.gcw.crowdstrike.com   US-GOV-2: https://api.us-gov-2.crowdstrike.mil
+#   SA-1:     https://api.sa-1.crowdstrike.com
 ```
 
 Credentials come from environment variables (checked first) or the TOML profile, and are never hardcoded. Either source can hold a 1Password secret reference (`op://<vault>/<item>/<field>`) instead of the client ID or secret, which `auth.py` reads with the 1Password CLI so the secret stays off disk. On a network that re-signs TLS traffic, set a profile's `ca_bundle` to your organization's CA bundle. See the [setup skill](skills/setup/SKILL.md) for both. Verify your setup:
@@ -131,7 +133,7 @@ One plugin provides six skills: an orchestrator, four focused sub-skills, and a 
 | `authoring` | Action discovery (`action_search.py`), YAML authoring, CEL expressions, schema validation (`validate.py`) |
 | `deployment` | Duplicate check, import to CID, release, version management |
 | `execution` | Trigger workflows with payloads, monitor status, tail logs, debug failures |
-| `lookup-files` | Manage Falcon Next-Gen SIEM lookup files (CSV/JSON/TXT) for CQL `match()` queries |
+| `lookup-files` | Manage Falcon Next-Gen SIEM lookup files (CSV/JSON) for CQL `match()` queries |
 | `foundry-redirect` | Declines Falcon Foundry app requests (UI, functions, collections, `manifest.yml`) and points to the `crowdstrike-falcon-foundry` plugin |
 
 ### Architecture
@@ -238,7 +240,7 @@ python common/scripts/auth.py          # Verify credentials resolve and a token 
 /crowdstrike-falcon-fusion:setup        # Re-run interactive credential setup (Claude Code)
 ```
 
-Confirm `FALCON_CLIENT_ID` and `FALCON_CLIENT_SECRET` are set in your environment or TOML profile, and, on any cloud other than US-1, US-2, and EU-1 (such as US-3 or GovCloud), that `FALCON_BASE_URL` (or the profile's `base_url`) points at your cloud. FalconPy discovers those three on its own.
+Confirm `FALCON_CLIENT_ID` and `FALCON_CLIENT_SECRET` are set in your environment or TOML profile, and, on any cloud other than US-1, US-2, and EU-1 (US-3, US-GOV-1, US-GOV-2, or SA-1), that `FALCON_BASE_URL` (or the profile's `base_url`) points at your cloud. FalconPy discovers those three on its own.
 
 If the credentials are right but the self-test still reports "could not obtain token", a TLS-inspecting proxy may be re-signing traffic. Set `ca_bundle` in the profile to your organization's CA bundle (PEM). The self-test's `CA bundle` line shows which one is in use. If the plugin's Python setup fails because public PyPI is blocked, set `PIP_INDEX_URL` (or `UV_DEFAULT_INDEX`) to your package mirror and run `scripts/setup-python-venv.sh` again.
 

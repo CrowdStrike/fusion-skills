@@ -4,13 +4,17 @@ Upload a new CrowdStrike Falcon Next-Gen SIEM lookup file.
 Usage:
     python create_lookup.py --file data.csv                         # Upload (filename from path)
     python create_lookup.py --file data.csv --name "blocklist.csv"  # Custom remote name
+    python create_lookup.py --file data.csv --domain falcon         # Upload to the Falcon repository
     python create_lookup.py --file data.csv --json                  # Machine-readable
 
-The file is uploaded to the global namespace so CQL match() can resolve it by
-filename in a search. This mirrors the reference apps (foundry-sample-ngsiem-importer,
-foundry-sample-anomali-threatstream), which upload lookups without scoping them to a
-search view. A view-scoped ("search_domain") upload would make the file invisible to
-match(), which defeats the purpose of a lookup file.
+The file goes to the "all" repository (search-all) unless --domain names another
+one. match() only finds a lookup file in the repository or view the query runs
+in, so upload it where the query that uses it runs: "all" for a search-all query,
+"falcon" for a query against the Falcon repository (investigate_view). To use a
+file in more than one place, upload it to each.
+
+Creating a name that already exists fails with "asset already exists" and leaves
+the existing file unchanged. Use update_lookup.py to replace its content.
 """
 
 import argparse
@@ -29,32 +33,63 @@ from auth import get_ngsiem_client  # pylint: disable=wrong-import-position
 # Fix Windows console encoding
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
+# Repositories to write to. The create and update endpoints also accept
+# falcon-for-it, but the delete endpoint doesn't, so a file written there
+# couldn't be removed with delete_lookup.py.
+WRITE_DOMAIN_CHOICES = ["all", "falcon", "third-party", "parsers-repository"]
+
+# The API accepts only these extensions, lowercase ("invalid filename
+# extension, supported options: [.csv .json]").
+ALLOWED_EXTENSIONS = (".csv", ".json")
+
+# Reserved name prefixes, matched case-insensitively. The API rejects them
+# ("requested asset is read-only or reserved").
+RESERVED_PREFIXES = ("aid_", "cs_lookups_", "cs_", "ffc_", "platform_")
+
 
 def validate_file(file_path):
     """Validate the local file before upload. Returns (ok, message)."""
     if not os.path.isfile(file_path):
         return False, f"File not found: {file_path}"
-
-    ext = os.path.splitext(file_path)[1].lower()
-    if ext not in (".csv", ".json", ".txt"):
-        return False, f"Unexpected file extension '{ext}' (expected .csv, .json, or .txt)"
-
     return True, "OK"
 
 
-def create_lookup(file_path, filename=None):
-    """
-    Upload a new lookup file to the global namespace. Returns (success, message).
+def validate_remote_name(filename):
+    """Check the remote lookup name against the API's rules. Returns (ok, message).
 
-    No search_domain is sent, so the file is resolvable by CQL match() in a
-    search. Scoping to a view would hide it from match().
+    The remote name, not the local path, decides the file type: it must end in
+    a lowercase .csv or .json and must not start with a reserved prefix.
+    """
+    base = os.path.basename(filename)
+    if base != filename:
+        return False, f"Lookup name '{filename}' must not contain a path"
+    if not base.endswith(ALLOWED_EXTENSIONS):
+        return False, (
+            f"Lookup name '{filename}' must end in .csv or .json (lowercase); "
+            "the API rejects any other extension"
+        )
+    lowered = base.lower()
+    for prefix in RESERVED_PREFIXES:
+        if lowered.startswith(prefix):
+            return False, f"Lookup name '{filename}' starts with the reserved prefix '{prefix}'"
+    return True, "OK"
+
+
+def create_lookup(file_path, filename=None, search_domain="all"):
+    """
+    Upload a new lookup file to search_domain. Returns (success, message).
+
+    The default "all" repository is where search-all queries look. A query in
+    another repository or view finds only files uploaded there.
     """
     if filename is None:
         filename = os.path.basename(file_path)
 
     client = get_ngsiem_client()
     with open(file_path, "rb") as f:
-        resp = client.create_lookup_file(filename=filename, file=f.read())
+        resp = client.create_lookup_file(
+            filename=filename, file=f.read(), search_domain=search_domain,
+        )
 
     body = resp["body"] if isinstance(resp, dict) else resp
     if isinstance(body, dict):
@@ -81,7 +116,12 @@ def main():
     )
     parser.add_argument(
         "--name", "-n", metavar="FILENAME",
-        help="Remote filename (defaults to local filename)"
+        help="Remote filename ending in .csv or .json (defaults to the local filename)"
+    )
+    parser.add_argument(
+        "--domain", "-d", choices=WRITE_DOMAIN_CHOICES, default="all",
+        help="Repository to upload to (default: all, which search-all queries use). "
+             "match() only finds the file from a query in the same repository"
     )
     parser.add_argument(
         "--json", action="store_true",
@@ -89,7 +129,10 @@ def main():
     )
     args = parser.parse_args()
 
+    remote_name = args.name or os.path.basename(args.file)
     ok, msg = validate_file(args.file)
+    if ok:
+        ok, msg = validate_remote_name(remote_name)
     if not ok:
         if args.json:
             print(json.dumps({"success": False, "error": msg}, indent=2))
@@ -97,20 +140,20 @@ def main():
             print(f"  ERROR: {msg}", file=sys.stderr)
         sys.exit(1)
 
-    remote_name = args.name or os.path.basename(args.file)
-    success, message = create_lookup(args.file, filename=remote_name)
+    success, message = create_lookup(args.file, filename=remote_name, search_domain=args.domain)
 
     if args.json:
         print(json.dumps({
             "success": success,
             "filename": remote_name,
+            "domain": args.domain,
             "message": message,
         }, indent=2))
     else:
         if success:
             print(f"\n  {message}")
             print(f"    Filename : {remote_name}")
-            print("\n  Note: Rate limit is 5 file uploads per 30 seconds.\n")
+            print(f"    Domain   : {args.domain}\n")
         else:
             print(f"  FAILED: {message}", file=sys.stderr)
 

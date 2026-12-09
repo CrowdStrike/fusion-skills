@@ -48,8 +48,9 @@ def unique_probe_name(basename):
 # Fix Windows console encoding
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-# The virtual repository that spans all views; match() resolves global-namespace
-# lookups here. Search jobs are polled against the same repository.
+# The search-all repository. create_lookup.py uploads to its "all" domain by
+# default, and match() finds a lookup only from a query in the same repository,
+# so the probe query and its polling both run here.
 SEARCH_REPOSITORY = "search-all"
 
 
