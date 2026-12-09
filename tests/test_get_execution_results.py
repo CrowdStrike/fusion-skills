@@ -17,7 +17,7 @@ class TestFetchResults:
         mock_client.execution_results.return_value = {
             "status_code": 200,
             "body": {
-                "resources": [{"status": "Succeeded", "output": {"k": "v"}}],
+                "resources": [{"status": "Succeeded", "output_data": {"k": "v"}}],
                 "errors": [],
             },
             "headers": {},
@@ -98,6 +98,44 @@ class TestTerminalStatuses:
         assert "completed" in get_execution_results.TERMINAL_STATUSES
 
 
+class TestNormalizeStatus:
+    """The docs spell a paused run "Action required"; the set holds "actionrequired"."""
+
+    @pytest.mark.parametrize("raw", ["Action required", "ActionRequired", "actionrequired"])
+    def test_action_required_spellings_are_terminal(self, raw):
+        assert get_execution_results.normalize_status(raw) in get_execution_results.TERMINAL_STATUSES
+
+    def test_in_progress_is_not_terminal(self):
+        assert get_execution_results.normalize_status("In progress") not in get_execution_results.TERMINAL_STATUSES
+
+
+class TestSummarize:
+    """The record has no top-level output; summarize reads activities and output_data."""
+
+    def test_failed_activity_error_is_shown(self):
+        result = {"status": "Failed", "activities": [
+            {"name": "Print data", "status": "Completed"},
+            {"name": "Run script", "status": "Failed", "error_code": 400,
+             "error_message": "Script exited with code 1"},
+        ]}
+        lines = "\n".join(get_execution_results.summarize(result))
+        assert "Run script" in lines and "400" in lines and "Script exited with code 1" in lines
+        assert "Print data" not in lines
+
+    def test_output_data_is_shown(self):
+        lines = get_execution_results.summarize({"status": "Completed", "output_data": {"ip": "1.2.3.4"}})
+        assert any("1.2.3.4" in line for line in lines)
+
+    def test_failure_without_activity_error_points_to_json(self):
+        lines = get_execution_results.summarize({"status": "Failed", "activities": []})
+        assert any("--json" in line for line in lines)
+
+    @pytest.mark.parametrize("status", ["Completed", "In progress", "Action required"])
+    def test_non_failed_run_prints_no_debugging_hint(self, status):
+        """A running or paused run has no error to find yet."""
+        assert get_execution_results.summarize({"status": status, "activities": []}) == []
+
+
 class TestSuccessStatuses:
     """Guard the success subset used to decide exit codes."""
 
@@ -127,7 +165,7 @@ class TestMain:
         monkeypatch.setattr(
             get_execution_results,
             "fetch_results",
-            lambda _id: (True, "OK", {"status": "Succeeded", "output": {"a": 1}}),
+            lambda _id: (True, "OK", {"status": "Succeeded", "output_data": {"a": 1}}),
         )
         get_execution_results.main()
         out = capsys.readouterr().out
@@ -143,7 +181,7 @@ class TestMain:
         monkeypatch.setattr(
             get_execution_results,
             "fetch_results",
-            lambda _id: (True, "OK", {"status": "Succeeded", "output": {"a": 1}}),
+            lambda _id: (True, "OK", {"status": "Succeeded", "output_data": {"a": 1}}),
         )
         get_execution_results.main()
         out = capsys.readouterr().out

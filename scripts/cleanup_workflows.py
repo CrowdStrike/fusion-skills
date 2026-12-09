@@ -201,16 +201,23 @@ def _delete_and_report(ids, skipped):
         print(f"  ERROR: {exc}", file=sys.stderr)
         return 1
 
-    errors = body.get("errors", [])
-    deleted = body.get("resources", [])
+    errors = body.get("errors") or []
+    # On an error the API deletes nothing, even though resources still echoes
+    # every requested ID (verified live: one stale ID fails the whole batch).
+    deleted = [] if errors else body.get("resources") or []
     for did in deleted:
         print(f"  ✓ PASS: deleted {did}")
     for err in errors:
         print(f"  ✗ FAIL: {err.get('message', err)}", file=sys.stderr)
+    if errors:
+        print(f"  Nothing was deleted: the API rejects the whole batch of {len(ids)} "
+              "when any one ID fails. Re-run once the failing ID is fixed, or delete "
+              "the rest with skills/deployment/scripts/delete_workflow.py --id.",
+              file=sys.stderr)
 
     print(
         f"\n  Summary: {len(deleted)} deleted, "
-        f"{len(skipped)} skipped (not found), {len(errors)} failed."
+        f"{len(skipped)} skipped (not found), {len(ids) - len(deleted)} failed."
     )
     return 1 if errors else 0
 

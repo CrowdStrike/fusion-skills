@@ -78,7 +78,12 @@ case "$script" in
     esac ;;
   query_workflows.py)
     echo '{"duplicates":[{"name":"Same","existing_id":"ffffffffffffffffffffffffffffffff"}]}' ;;
-  trigger_workflow.py) echo "Execution ID: exec-1" ;;
+  trigger_workflow.py)
+    echo "Execution ID: exec-1"
+    if [ "${STUB_TRIGGER:-ok}" = fail ]; then
+      printf '\n  Execution Failed\n  Failed action: Create Python script (Failed, error 500): boom\n'
+      exit 1
+    fi ;;
   get_execution_results.py) echo '{"status":"Completed"}' ;;
   verify_lookup.py)
     if [ "${STUB_LOOKUP_FAIL:-0}" = 1 ]; then echo '{"success":false,"message":"no rows"}'; exit 1; fi
@@ -259,6 +264,10 @@ if [ -x /bin/bash ] && (( $(/bin/bash -c 'echo $(( BASH_VERSINFO[0] * 100 + BASH
 else
   echo "  (skipped: no bash older than 4.3 at /bin/bash)"
 fi
+
+echo "== a failed run records the failed action's error =="
+STUB_TRIGGER=fail run --skip-browser
+check "execute notes name the failed action" report_has '.workflows[0].notes | test("execute: Failed action: Create Python script")'
 
 echo "== a YAML with no name fails deploy instead of importing unrenamed =="
 printf 'trigger:\n  type: On demand\n' > "$WORK/wf/same.yaml"

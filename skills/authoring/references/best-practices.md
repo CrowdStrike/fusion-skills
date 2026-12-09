@@ -202,15 +202,20 @@ python skills/execution/scripts/trigger_workflow.py --id <def_id> --params '{"ke
 
 ### Execution statuses
 
-| Status | Meaning |
-|--------|---------|
-| `In progress` | Still running |
-| `Completed` | Completed successfully (the usual success status) |
-| `Succeeded` | Completed successfully |
-| `Failed` | One or more actions failed |
-| `ActionRequired` | Waiting for human input |
-| `Canceled` | Manually canceled |
-| `NonRecoverable` | Permanent failure |
+The execution-results API (`get_execution_results.py`, `trigger_workflow.py
+--wait`) and the `fusion` execution log use different words for the same run.
+Match on the source you're reading. The scripts compare statuses ignoring case
+and spaces.
+
+| Run outcome | Results API `status` | Execution log `status` |
+|-------------|----------------------|------------------------|
+| Still running | `In progress` | no status (the `summary` start record has none) |
+| Waiting for human input | `Action required` | no status until the run ends |
+| Succeeded | `Completed` | `Succeeded` |
+| An action failed | `Failed` (the action carries `error_code` and `error_message`) | `Failed` |
+| Canceled from the console or API | `Failed` (the canceled action carries `error_code` 499) | `Canceled` on the `summary` end record |
+
+See `../../execution/SKILL.md` and `../../execution/references/execution-log-queries.md`.
 
 ### Rate limiting
 CrowdStrike API: 6,000 requests/minute per CID. This applies to all workflow API

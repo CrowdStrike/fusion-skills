@@ -34,7 +34,9 @@ from auth import get_client, raise_for_api_error  # pylint: disable=wrong-import
 
 # fetch_results and TERMINAL_STATUSES live alongside this script.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from get_execution_results import fetch_results, TERMINAL_STATUSES, SUCCESS_STATUSES  # pylint: disable=wrong-import-position
+from get_execution_results import (  # pylint: disable=wrong-import-position
+    fetch_results, normalize_status, summarize, TERMINAL_STATUSES, SUCCESS_STATUSES,
+)
 
 # Fix Windows console encoding
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -218,7 +220,7 @@ def poll_results(execution_id, timeout=120, interval=5, stream=None):
         ok, msg, result = fetch_results(execution_id)
         if ok and result:
             status = result.get("status", "")
-            if status.lower() in TERMINAL_STATUSES:
+            if normalize_status(status) in TERMINAL_STATUSES:
                 return result
             print(f"    Status: {status} ({int(time.time() - start)}s elapsed)", file=stream)
         else:
@@ -236,10 +238,9 @@ def report_result(result, as_json):
         print(json.dumps(result, indent=2))
     else:
         print(f"\n  Execution {status}")
-        output = result.get("output", {})
-        if output:
-            print(f"  Output:\n{json.dumps(output, indent=4)}")
-    if str(status).lower() not in SUCCESS_STATUSES:
+        for line in summarize(result):
+            print(line)
+    if normalize_status(status) not in SUCCESS_STATUSES:
         sys.exit(1)
 
 
@@ -303,12 +304,13 @@ def main():
 
     ok, exec_id, resp = execute_workflow(args.id, params)
 
-    if not ok:
-        print(f"\n  Execution FAILED: {resp}", file=log)
-        sys.exit(1)
-    if not exec_id:
-        print("\n  Execution FAILED: the API accepted the request but returned no execution ID.",
-              file=log)
+    if not ok or not exec_id:
+        reason = (str(resp) if not ok else
+                  "the API accepted the request but returned no execution ID.")
+        print(f"\n  Execution FAILED: {reason}", file=log)
+        if args.json:
+            print(json.dumps({"definition_id": args.id, "status": "error",
+                              "message": reason}, indent=2))
         sys.exit(1)
 
     print(f"  Execution ID: {exec_id}", file=log)
@@ -324,6 +326,8 @@ def main():
             report_result(result, args.json)
         else:
             print("  No results returned within timeout.", file=log)
+            if args.json:
+                print(json.dumps({"execution_id": exec_id, "status": "timeout"}, indent=2))
             sys.exit(1)
     elif not args.wait:
         print("\n  Execution submitted. Use --wait to poll for results.")

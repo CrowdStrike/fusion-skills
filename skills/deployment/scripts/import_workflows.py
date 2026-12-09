@@ -11,6 +11,8 @@ Usage:
     python import_workflows.py --skip-validate workflow.yaml         # Skip validation
     python import_workflows.py --skip-duplicate-check workflow.yaml  # Skip duplicate check
     python import_workflows.py --replace workflow.yaml               # Iterate: delete same-name def, then re-import
+    python import_workflows.py --replace --force-enabled wf.yaml     # Also replace an enabled (running) definition
+    python import_workflows.py --replace --discard-draft wf.yaml     # Also drop an unpublished console draft
     python import_workflows.py *.yaml                                # Multiple files
     python import_workflows.py ./workflows/                          # Every YAML in a directory
 """
@@ -55,10 +57,36 @@ except ImportError:
 # query_workflows and export_workflow live alongside this script in deployment/scripts.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from query_workflows import fetch_all_definitions  # pylint: disable=wrong-import-position
-from export_workflow import export_definition  # pylint: disable=wrong-import-position
+from export_workflow import export_definition, export_draft  # pylint: disable=wrong-import-position
 
 # Fix Windows console encoding
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+REFUSED_ENABLED = "REFUSED (ENABLED)"
+REFUSED_DRAFT = "REFUSED (DRAFT)"
+# Carried in --json output, so a caller reading only stdout learns why.
+REFUSAL_MESSAGES = {
+    REFUSED_ENABLED: (
+        "--replace did not delete the existing definition because it is enabled. "
+        "If it is the definition your own import returned earlier in this session, "
+        "re-run with --replace --force-enabled. Otherwise ask the user first: it may "
+        "be a production workflow, and the replacement is imported disabled."
+    ),
+    REFUSED_DRAFT: (
+        "--replace did not delete the existing definition because it has an "
+        "unpublished draft that differs from the published version, and the "
+        "delete would lose it. Export it with export_workflow.py --draft, then "
+        "re-run with --replace --discard-draft."
+    ),
+}
+
+
+class ReplaceRefused(Exception):
+    """--replace stopped before deleting a definition it must not delete."""
+
+    def __init__(self, status):
+        super().__init__(status)
+        self.status = status
 
 
 def expand_inputs(paths):
@@ -182,7 +210,77 @@ def import_file(file_path):
         return False, str(exc), None
 
 
-def _import_single_file(fp, existing_names, skip_validate, replace=False):
+def is_enabled_now(wf_id):
+    """Return the definition's current ``enabled`` flag, read fresh from the API.
+
+    The duplicate index is built once before the batch starts, so a definition
+    released since then would look disabled. Fails closed: an unreadable state
+    counts as enabled. A definition that is already gone counts as disabled.
+    """
+    try:
+        resp = get_client().search_definitions(filter=f"id:'{wf_id}'")
+        if resp.get("status_code", 200) >= 400 or resp["body"].get("errors"):
+            return True
+        resources = resp["body"].get("resources") or []
+        return bool(resources and resources[0].get("enabled"))
+    except (ConnectionError, RuntimeError, OSError, KeyError, TypeError):
+        return True
+
+
+def _refuse_enabled(wf_name, enabled_defs):
+    """Explain why --replace won't delete these enabled definitions."""
+    for d in enabled_defs:
+        print(f"    NOT REPLACING: '{wf_name}' (ID: {d.get('id', '?')}) is enabled.")
+    print("    --replace would delete it, and the replacement is imported disabled, "
+          "so the workflow stops running until someone releases it again. If this is "
+          "the definition your own import returned earlier in this session, re-run "
+          "with --replace --force-enabled. Otherwise confirm with the user that it is "
+          "theirs to replace first: it may be a production workflow.")
+
+
+def _prepare_name(wf_name, existing_names, replace, force_enabled, discard_draft):
+    """Run the duplicate check and, with --replace, delete what it replaces.
+
+    Returns (status, backups): status is None to go ahead with the import, or
+    the file's final status (DUPLICATE, REFUSED (...), REPLACE FAILED).
+    backups is [(old_id, export), ...] for each definition --replace deleted.
+    """
+    dups = check_duplicate(wf_name, existing_names)
+    exact = [d for d in dups if d.get("name") == wf_name]
+    enabled = [d for d in exact if d.get("enabled")]
+    if replace and enabled and not force_enabled:
+        _refuse_enabled(wf_name, enabled)
+        return REFUSED_ENABLED, []
+    if dups and replace and len(exact) == len(dups):
+        # Iterate in place (YAML-only): delete every existing definition with
+        # exactly this name, then re-import the corrected YAML. Yields ONE
+        # definition per name instead of a renamed copy per retry. Export each
+        # one first: validation can pass and the import still fail server-side,
+        # and the backup is how we put the old one back.
+        try:
+            backups = _delete_for_replace(wf_name, exact, existing_names,
+                                          force_enabled, discard_draft)
+        except ReplaceRefused as refused:
+            return refused.status, []
+        return ("REPLACE FAILED", []) if backups is None else (None, backups)
+    if dups:
+        for d in dups:
+            print(f"    DUPLICATE: '{d.get('name', '?')}' already exists (ID: {d.get('id', '?')})")
+        if replace:
+            print("    Not replacing — an existing name differs only in case, so it "
+                  "may be a different workflow. Delete it explicitly with "
+                  "delete_workflow.py --id if it should go.")
+        else:
+            print("    Skipping — re-run with --replace to iterate in place "
+                  "(deletes the old definition, then re-imports). Do NOT "
+                  "rename the workflow to dodge this check: a renamed copy "
+                  "orphans the existing definition and sprawls the CID.")
+        return "DUPLICATE", []
+    return None, []
+
+
+def _import_single_file(fp, existing_names, skip_validate, replace=False,
+                        force_enabled=False, discard_draft=False):
     """Import a single file with optional duplicate check and validation.
     Returns (basename, status, wf_id)."""
     basename = os.path.basename(fp)
@@ -200,30 +298,10 @@ def _import_single_file(fp, existing_names, skip_validate, replace=False):
     wf_name = extract_name_from_yaml(fp) if existing_names is not None else None
     backups = []  # (old_id, export) for each definition --replace deleted
     if wf_name:
-        dups = check_duplicate(wf_name, existing_names)
-        exact = [d for d in dups if d.get("name") == wf_name]
-        if dups and replace and len(exact) == len(dups):
-            # Iterate in place (YAML-only): delete every existing definition with
-            # exactly this name, then re-import the corrected YAML below. Yields
-            # ONE definition per name instead of a renamed copy per retry.
-            # Export each one first: validation can pass and the import still
-            # fail server-side, and the backup is how we put the old one back.
-            backups = _delete_for_replace(wf_name, exact, existing_names)
-            if backups is None:
-                return basename, "REPLACE FAILED", None
-        elif dups:
-            for d in dups:
-                print(f"    DUPLICATE: '{d.get('name', '?')}' already exists (ID: {d.get('id', '?')})")
-            if replace:
-                print("    Not replacing — an existing name differs only in case, so it "
-                      "may be a different workflow. Delete it explicitly with "
-                      "delete_workflow.py --id if it should go.")
-            else:
-                print("    Skipping — re-run with --replace to iterate in place "
-                      "(deletes the old definition, then re-imports). Do NOT "
-                      "rename the workflow to dodge this check: a renamed copy "
-                      "orphans the existing definition and sprawls the CID.")
-            return basename, "DUPLICATE", None
+        status, backups = _prepare_name(wf_name, existing_names, replace,
+                                        force_enabled, discard_draft)
+        if status:
+            return basename, status, None
 
     ok, msg, wf_id = import_file(fp)
     if ok:
@@ -243,19 +321,27 @@ def _import_single_file(fp, existing_names, skip_validate, replace=False):
     return basename, "IMPORT FAILED", None
 
 
-def _delete_for_replace(wf_name, exact, existing_names):
+def _delete_for_replace(wf_name, exact, existing_names, force_enabled=False,
+                        discard_draft=False):
     """Back up, then delete, every definition --replace is replacing.
 
     Returns [(old_id, export), ...] for the deleted definitions, or None if the
-    replace can't go ahead. On a partial delete, attempt to restore the deleted
-    copies and keep any export whose restore fails for manual recovery.
+    replace can't go ahead. Raises ReplaceRefused when a definition has a draft
+    the delete would lose, or was released after the duplicate index was built.
+    On a partial delete, attempt to restore the deleted copies and keep any
+    export whose restore fails for manual recovery.
     """
-    exports = _backup_definitions(exact)
+    exports = _backup_definitions(exact, discard_draft)
     if exports is None:
         return None
     backups = []
     for d, export in zip(exact, exports):
         dup_id = d.get("id", "?")
+        if not force_enabled and is_enabled_now(dup_id):
+            # Released since the duplicate index was built.
+            _refuse_enabled(wf_name, [d])
+            _restore_backups(wf_name, backups, existing_names)
+            raise ReplaceRefused(REFUSED_ENABLED)
         print(f"    REPLACE: deleting existing '{wf_name}' (ID: {dup_id})")
         ok, msg = delete_definition_by_id(dup_id)
         if not ok:
@@ -289,27 +375,51 @@ def _restore_backups(wf_name, backups, existing_names):
             existing_names.setdefault(wf_name.lower(), []).append({"id": restored_id, "name": wf_name})
 
 
-def _backup_definitions(defs):
+def _backup_definitions(defs, discard_draft=False):
     """Export each definition --replace is about to delete. Returns the YAML
-    exports, or None (after printing why) if any export fails."""
+    exports, or None (after printing why) if any export fails. Raises
+    ReplaceRefused if one has an unpublished draft that differs from its
+    published version, unless discard_draft is set.
+
+    The backup is a raw export (sanitize=False). A sanitized export drops
+    config_id and config_name, switches authentication_option to CreateNew, and
+    empties email to: lists (verified live), so a restore from it would come
+    back without its credentials or recipients. The export is the published
+    version, so a draft saved in the console (version 0) is checked separately:
+    deleting the definition would lose it."""
     backups = []
     for d in defs:
+        wf_id = d.get("id", "?")
         try:
-            backups.append(export_definition(d.get("id", "?")))
+            published = export_definition(wf_id, sanitize=False)
+            draft = export_draft(wf_id)
         except (ConnectionError, RuntimeError, OSError) as exc:
             print(f"    REPLACE FAILED: could not back up existing definition "
-                  f"(ID: {d.get('id', '?')}) before deleting it: {exc}")
+                  f"(ID: {wf_id}) before deleting it: {exc}")
             print("    Nothing was deleted. If that definition is broken and you don't "
                   "need it back, delete it with delete_workflow.py --id, then import "
                   "without --replace.")
             return None
+        if draft is not None and draft != published:
+            if not discard_draft:
+                print(f"    NOT REPLACING: '{d.get('name', '?')}' (ID: {wf_id}) has an "
+                      "unpublished draft that differs from its published version. "
+                      "Deleting the definition would lose the draft. Nothing was "
+                      f"deleted. Save it with export_workflow.py {wf_id} --draft "
+                      "--no-sanitize -o draft.yaml, then re-run with --replace "
+                      "--discard-draft.")
+                raise ReplaceRefused(REFUSED_DRAFT)
+            print(f"    DISCARDING the unpublished draft of {wf_id} (--discard-draft).")
+        backups.append(published)
     return backups
 
 
 def _restore_backup(backup_yaml, old_id):
     """Re-import an exported definition that --replace deleted. The restored
     copy gets a new ID and is not enabled. If the restore fails too, keep the
-    export on disk. Return the new ID, or None if restoration failed."""
+    export on disk (it is a raw export, so it can hold recipients and
+    credential config names; delete it once recovered). Return the new ID, or
+    None if restoration failed."""
     with tempfile.NamedTemporaryFile(
         "w", suffix=".yaml", prefix="fusion-replace-backup-", delete=False, encoding="utf-8"
     ) as fh:
@@ -330,6 +440,7 @@ def _print_summary(results):
     print(f"\n{'─' * 50}")
     imported = [r for r in results if r[1] == "IMPORTED"]
     duplicates = [r for r in results if r[1] == "DUPLICATE"]
+    refused = [r for r in results if r[1] in REFUSAL_MESSAGES]
     failed = [r for r in results if "FAILED" in r[1]]
 
     if imported:
@@ -342,12 +453,17 @@ def _print_summary(results):
         for name, _, _ in duplicates:
             print(f"    {name}")
 
+    if refused:
+        print(f"  Not replaced ({len(refused)}):")
+        for name, status, _ in refused:
+            print(f"    {name}: {status}")
+
     if failed:
         print(f"  Failed ({len(failed)}):")
         for name, status, _ in failed:
             print(f"    {name}: {status}")
 
-    return 1 if failed or duplicates else 0
+    return 1 if failed or duplicates or refused else 0
 
 
 def main():
@@ -366,10 +482,23 @@ def main():
     parser.add_argument(
         "--replace", action="store_true",
         help="If a workflow with the same name exists, delete it then re-import "
-             "(iterate in place). Assigns a new definition ID each time.",
+             "(iterate in place). Assigns a new definition ID each time. Refuses "
+             "an enabled definition unless --force-enabled is also passed.",
+    )
+    parser.add_argument(
+        "--force-enabled", action="store_true",
+        help="With --replace, also replace an enabled definition. The replacement "
+             "is imported disabled, so release it to resume runs.",
+    )
+    parser.add_argument(
+        "--discard-draft", action="store_true",
+        help="With --replace, also replace a definition whose unpublished console "
+             "draft differs from its published version. The draft is lost.",
     )
     args = parser.parse_args()
 
+    if (args.force_enabled or args.discard_draft) and not args.replace:
+        parser.error("--force-enabled and --discard-draft only apply with --replace")
     if args.replace and args.skip_duplicate_check:
         parser.error("--replace needs the duplicate check to find the definition "
                      "to replace; drop --skip-duplicate-check")
@@ -405,13 +534,20 @@ def main():
                       "--skip-duplicate-check to import without the check.", file=sys.stderr)
                 sys.exit(1)
 
-        results = [_import_single_file(fp, existing_names, args.skip_validate, args.replace) for fp in files]
+        results = [
+            _import_single_file(fp, existing_names, args.skip_validate, args.replace,
+                                args.force_enabled, args.discard_draft)
+            for fp in files
+        ]
         exit_code = _print_summary(results)
     if args.json:
-        print(json.dumps([
-            {"file": name, "status": status, "definition_id": wf_id}
-            for name, status, wf_id in results
-        ]))
+        entries = []
+        for name, status, wf_id in results:
+            entry = {"file": name, "status": status, "definition_id": wf_id}
+            if status in REFUSAL_MESSAGES:
+                entry["message"] = REFUSAL_MESSAGES[status]
+            entries.append(entry)
+        print(json.dumps(entries))
     if exit_code:
         sys.exit(exit_code)
 

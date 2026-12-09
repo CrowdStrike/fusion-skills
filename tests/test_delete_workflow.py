@@ -87,7 +87,7 @@ def _parse(argv):
 def test_delete_definitions_success(monkeypatch):
     client = _client(delete_body={"resources": ["id-1", "id-2"], "errors": []})
     monkeypatch.setattr(dw, "get_client", lambda: client)
-    ok, msg, resources = dw.delete_definitions(["id-1", "id-2"])
+    ok, msg, resources, _ = dw.delete_definitions(["id-1", "id-2"])
     assert ok is True
     assert msg == "OK"
     assert resources == ["id-1", "id-2"]
@@ -97,7 +97,7 @@ def test_delete_definitions_success(monkeypatch):
 def test_delete_definitions_reports_errors(monkeypatch):
     client = _client(delete_body={"resources": [], "errors": [{"message": "nope"}]})
     monkeypatch.setattr(dw, "get_client", lambda: client)
-    ok, msg, _ = dw.delete_definitions(["id-x"])
+    ok, msg, _, _ = dw.delete_definitions(["id-x"])
     assert ok is False
     assert "nope" in msg
 
@@ -109,7 +109,7 @@ def test_delete_definitions_reports_error_status(monkeypatch):
         "status_code": 403, "body": {"resources": [], "errors": []}
     }
     monkeypatch.setattr(dw, "get_client", lambda: client)
-    ok, msg, _ = dw.delete_definitions(["id-x"])
+    ok, msg, _, _ = dw.delete_definitions(["id-x"])
     assert ok is False
     assert "403" in msg
 
@@ -118,7 +118,7 @@ def test_delete_definitions_handles_exception(monkeypatch):
     client = MagicMock()
     client.delete_definitions.side_effect = ConnectionError("down")
     monkeypatch.setattr(dw, "get_client", lambda: client)
-    ok, msg, _ = dw.delete_definitions(["id-x"])
+    ok, msg, _, _ = dw.delete_definitions(["id-x"])
     assert ok is False
     assert "down" in msg
 
@@ -170,8 +170,7 @@ def test_main_list_api_error_is_reported_not_missing(monkeypatch, capsys):
 
 
 def test_main_reports_actual_deleted_count_not_request_size(monkeypatch, capsys):
-    # A 200 with empty resources means the IDs were already gone. The non-JSON
-    # output must report 0 deleted, not the request size (2).
+    # The non-JSON output reports what the API confirmed, not the request size.
     client = _client(delete_body={"resources": [], "errors": []})
     monkeypatch.setattr(dw, "get_client", lambda: client)
     monkeypatch.setenv("FUSION_SKILLS_SUPPRESS_CONFIRM", "1")
@@ -179,7 +178,76 @@ def test_main_reports_actual_deleted_count_not_request_size(monkeypatch, capsys)
     dw.main()
     out = capsys.readouterr().out
     assert "Deleted 0 workflow definition(s)." in out
-    assert "2 requested ID(s) not found" in out
+    assert "confirmed 0 of 2" in out
+
+
+def test_delete_definitions_failure_reports_nothing_deleted(monkeypatch):
+    """The API echoes every requested ID in resources even when it deleted none."""
+    client = MagicMock()
+    client.delete_definitions.return_value = {
+        "status_code": 404,
+        "body": {"resources": ["id-live", "id-stale"],
+                 "errors": [{"message": "definition with id id-stale not found"}]},
+    }
+    monkeypatch.setattr(dw, "get_client", lambda: client)
+    ok, msg, deleted, _ = dw.delete_definitions(["id-live", "id-stale"])
+    assert ok is False
+    assert deleted == []
+    assert "not found" in msg
+
+
+def test_main_stale_id_in_batch_retries_each_and_reports_which_went(monkeypatch, capsys):
+    """One stale ID fails the whole batch, so the script retries per ID."""
+    def delete(ids):
+        if ids == ["id-stale"] or len(ids) > 1:
+            return {"status_code": 404, "body": {
+                "resources": ids,
+                "errors": [{"code": 404, "message": "definition with id id-stale not found"}]}}
+        return {"status_code": 200, "body": {"resources": ids, "errors": []}}
+    client = MagicMock()
+    client.delete_definitions.side_effect = lambda ids: delete(ids)
+    monkeypatch.setattr(dw, "get_client", lambda: client)
+    monkeypatch.setattr("sys.argv", ["delete_workflow.py", "--id", "id-live", "--id", "id-stale",
+                                     "--json", "--yes"])
+    with pytest.raises(SystemExit) as exc:
+        dw.main()
+    assert exc.value.code == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["deleted"] == ["id-live"]
+    assert [f["id"] for f in out["failed"]] == ["id-stale"]
+    assert out["success"] is False
+
+
+@pytest.mark.parametrize("status,error", [
+    (403, {"code": 403, "message": "access denied"}),
+    (429, {"code": 429, "message": "rate limit exceeded"}),
+])
+def test_main_non_not_found_batch_error_is_reported_once(monkeypatch, capsys, status, error):
+    """Auth and rate-limit errors would fail per ID too, so there is no retry."""
+    client = MagicMock()
+    client.delete_definitions.return_value = {
+        "status_code": status, "body": {"resources": [], "errors": [error]}}
+    monkeypatch.setattr(dw, "get_client", lambda: client)
+    monkeypatch.setenv("FUSION_SKILLS_SUPPRESS_CONFIRM", "1")
+    monkeypatch.setattr("sys.argv", ["delete_workflow.py", "--id", "id-1", "--id", "id-2", "--id", "id-3"])
+    with pytest.raises(SystemExit) as exc:
+        dw.main()
+    assert exc.value.code == 1
+    assert client.delete_definitions.call_count == 1
+    assert capsys.readouterr().err.count("DELETE FAILED") == 1
+
+
+def test_delete_each_counts_only_confirmed_ids(monkeypatch):
+    """A 200 with empty resources is not a confirmed delete."""
+    client = MagicMock()
+    client.delete_definitions.side_effect = [
+        {"status_code": 200, "body": {"resources": ["id-1"], "errors": []}},
+        {"status_code": 200, "body": {"resources": [], "errors": []}},
+    ]
+    monkeypatch.setattr(dw, "get_client", lambda: client)
+    deleted, failures = dw.delete_each(["id-1", "id-2"])
+    assert deleted == ["id-1"]
+    assert failures == []
 
 
 def test_main_errors_without_selector(monkeypatch):

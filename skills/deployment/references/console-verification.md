@@ -54,7 +54,7 @@ and does not run with `--skip-execute`:
 | Render-test (Signal/Scheduled/SubModel) | **Browser** | No API reports "did the canvas draw" — open the editor and watch the console |
 | Select an HTTP-action credential | **Browser** | Fusion has no API to create or attach an HTTP-action credential. The verifier only selects an existing `VirusTotal` one, so the key never reaches it |
 | Execute an On-demand workflow | **API** | `trigger_workflow.py --wait` triggers it |
-| Determine success | **API** | `get_execution_results.py` treats `succeeded` or `completed` as success — no UI eyeballing |
+| Determine success | **API** | The verifier reads `status` from `get_execution_results.py --json` and counts `Completed` (or `Succeeded`) as success. On a failed run it records the failed action's error, which `trigger_workflow.py --wait` prints as `Failed action: ...`, so no UI eyeballing |
 
 Use `--use-virustotal` only on trusted On-demand workflows. The verifier checks
 the copied YAML for a single Cloud HTTP Request using GET, no custom headers,
