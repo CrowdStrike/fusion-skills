@@ -534,17 +534,29 @@ output_fields: []
         assert not any("time_cycle" in i for i in issues)
         assert not any("schedule uses" in i for i in issues)
 
-    def test_scheduled_no_schedule_block_is_valid_template(self, tmp_path):
-        # 'event: Schedule' with NO schedule block is a valid caller-scheduled job
-        # template (several Foundry samples ship this) — must not be flagged for a
-        # missing time_cycle.
-        f = tmp_path / "scheduled_template.yaml"
+    def test_scheduled_without_schedule_block_fails(self, tmp_path):
+        # A standalone Scheduled workflow with no schedule block imports, then
+        # has validation errors and won't release (confirmed live).
+        f = tmp_path / "scheduled_no_block.yaml"
         content = VALID_WORKFLOW.replace(
             "type: On demand", "type: Scheduled\n  event: Schedule"
         )
         f.write_text(content)
         issues = validate.structural_check(str(f))
-        assert not any("time_cycle" in i for i in issues)
+        assert any("no 'schedule:' block" in i and i.startswith("ERROR") for i in issues)
+
+    @pytest.mark.parametrize("value,ok", [("", True), ("10-23-2026", True), ("2027-01-01", False)])
+    def test_scheduled_start_date_format(self, tmp_path, value, ok):
+        # Console exports write MM-DD-YYYY; an ISO date fails release (confirmed live).
+        f = tmp_path / "scheduled_date.yaml"
+        content = VALID_WORKFLOW.replace(
+            "type: On demand",
+            "type: Scheduled\n  event: Schedule\n  schedule:\n    time_cycle: '0 * * * *'\n"
+            f"    tz: Etc/UTC\n    start_date: '{value}'",
+        )
+        f.write_text(content)
+        flagged = any("start_date" in i for i in validate.structural_check(str(f)))
+        assert flagged is not ok
 
     def test_condition_without_default_or_expression_fails(self, tmp_path):
         # A condition with a bare 'next:' and neither 'default: true' nor a
@@ -574,7 +586,7 @@ conditions:
         f.write_text(content)
         issues = validate.structural_check(str(f))
         assert any(
-            "default_parallel_start" in i and "neither a match expression" in i
+            "default_parallel_start" in i and "has no match expression" in i
             for i in issues
         )
 
@@ -609,7 +621,7 @@ conditions:
         f.write_text(content)
         issues = validate.structural_check(str(f))
         assert any(
-            "default_parallel_start" in i and "neither a match expression" in i
+            "default_parallel_start" in i and "has no match expression" in i
             for i in issues
         )
 
@@ -654,7 +666,7 @@ conditions:
         # The default node is flagged...
         assert any(
             "default_gateway_decision_ae829b82" in i
-            and "neither a match expression" in i
+            and "has no match expression" in i
             for i in issues
         )
         # ...and the expression-bearing sibling is NOT.
@@ -694,7 +706,7 @@ conditions:
         f = tmp_path / "ifelse_default.yaml"
         f.write_text(content)
         issues = validate.structural_check(str(f))
-        assert not any("neither a match expression" in i for i in issues)
+        assert not any("has no match expression" in i for i in issues)
 
     def test_gated_condition_with_expression_passes(self, tmp_path):
         # A gated branch with a cel_expression (and no default) is valid.
@@ -720,7 +732,7 @@ conditions:
         f = tmp_path / "gated.yaml"
         f.write_text(content)
         issues = validate.structural_check(str(f))
-        assert not any("neither a match expression" in i for i in issues)
+        assert not any("has no match expression" in i for i in issues)
 
     def test_loop_condition_without_default_or_expression_fails(self, tmp_path):
         # The same rule applies to conditions nested inside a loop.
@@ -756,7 +768,7 @@ loops:
         f.write_text(content)
         issues = validate.structural_check(str(f))
         assert any(
-            "default_parallel_loop" in i and "neither a match expression" in i
+            "default_parallel_loop" in i and "has no match expression" in i
             for i in issues
         )
 
@@ -807,7 +819,7 @@ loops:
         f.write_text(content)
         issues = validate.structural_check(str(f))
         assert any(
-            "deep_bare_cond" in i and "neither a match expression" in i
+            "deep_bare_cond" in i and "has no match expression" in i
             for i in issues
         )
 
@@ -2897,16 +2909,45 @@ actions:
         issues = validate.structural_check(str(f))
         assert not any("Ngsiem.alert.id" in i and "zero rows" in i for i in issues)
 
-    def test_ngsiem_mitre_trigger_field_flagged(self, tmp_path):
-        """MitreAttack.Tactic/Technique are advertised by trigger discovery but
-        release rejects them on the NG-SIEM trigger (confirmed live)."""
-        f = tmp_path / "mitre_ngsiem.yaml"
-        content = """\
+    @pytest.mark.parametrize("event,ref", [
+        ("Investigatable/NGSIEM", "Trigger.Detection.MitreAttack.Tactic"),
+        ("Investigatable/EPP", "Trigger.Detection.EPP.Process.AssociatedFiles.SHA256"),
+        ("Case/Created", "Trigger.Case.Alerts.ID"),
+    ])
+    def test_dotted_path_into_list_of_objects_flagged(self, tmp_path, event, ref):
+        """A dotted path into a `complex` trigger field fails release on any
+        Signal trigger (confirmed live on Case.Alerts and AssociatedFiles)."""
+        f = tmp_path / "complex_dotted.yaml"
+        f.write_text(f"""\
+# Header
+name: Test
+trigger:
+  type: Signal
+  event: {event}
+  version_constraint: ~1
+  next:
+    - Log
+actions:
+  Log:
+    id: 04c59ceb6dff9e6cd89e5f5cf13121ab
+    name: Write to log repo
+    properties:
+      custom_json:
+        value: ${{data['{ref}']}}
+""")
+        issues = validate.structural_check(str(f))
+        assert any("list of objects" in i and ".map(" in i for i in issues)
+
+    def test_mapped_list_of_objects_passes(self, tmp_path):
+        """Reading the list and mapping it releases (confirmed live)."""
+        f = tmp_path / "complex_mapped.yaml"
+        f.write_text("""\
 # Header
 name: Test
 trigger:
   type: Signal
   event: Investigatable/NGSIEM
+  version_constraint: ~1
   next:
     - Log
 actions:
@@ -2915,37 +2956,10 @@ actions:
     name: Write to log repo
     properties:
       custom_json:
-        tactic: ${data['Trigger.Detection.MitreAttack.Tactic']}
-        technique: ${data['Trigger.Detection.MitreAttack.Technique']}
-"""
-        f.write_text(content)
+        tactics: ${data['Trigger.Detection.MitreAttack'].map(m, m.Tactic)}
+""")
         issues = validate.structural_check(str(f))
-        assert any("MitreAttack.Tactic" in i and "ERROR" in i for i in issues)
-        assert any("MitreAttack.Technique" in i and "ERROR" in i for i in issues)
-
-    def test_mitre_trigger_field_non_ngsiem_passes(self, tmp_path):
-        """The guard is scoped to the NG-SIEM trigger; the base Investigatable
-        (EPP) trigger is left alone."""
-        f = tmp_path / "mitre_epp.yaml"
-        content = """\
-# Header
-name: Test
-trigger:
-  type: Signal
-  event: Investigatable/EPP
-  next:
-    - Log
-actions:
-  Log:
-    id: 04c59ceb6dff9e6cd89e5f5cf13121ab
-    name: Write to log repo
-    properties:
-      custom_json:
-        tactic: ${data['Trigger.Detection.MitreAttack.Tactic']}
-"""
-        f.write_text(content)
-        issues = validate.structural_check(str(f))
-        assert not any("MitreAttack" in i for i in issues)
+        assert not any("list of objects" in i for i in issues)
 
     def test_recon_edr_trigger_field_flagged(self, tmp_path):
         """EDRs.Email/HostName are advertised by trigger discovery but release
@@ -3248,6 +3262,7 @@ name: Test
 trigger:
   type: Signal
   event: Investigatable/NGSIEM
+  version_constraint: ~1
   next:
     - Notify
 actions:
@@ -3263,10 +3278,61 @@ actions:
 """
         f.write_text(content)
         issues = validate.structural_check(str(f))
-        assert any(
-            "Trigger.Category.Investigatable" in i and "Investigatable/NGSIEM" in i
-            for i in issues
-        )
+        assert any("pinned" in i and "Trigger.Category.*" in i for i in issues)
+
+    def test_namespace_named_in_a_comment_is_ignored(self, tmp_path):
+        """trigger_search.py's Signal example explains the unpinned namespace in
+        a comment; that must not count as a reference."""
+        f = tmp_path / "ns_comment.yaml"
+        f.write_text("""\
+# Header
+name: Test
+trigger:
+  type: Signal
+  event: Investigatable/NGSIEM
+  version_constraint: ~1   # unpinned exposes Trigger.Category.* instead
+  next:
+    - Log
+actions:
+  Log:
+    id: 04c59ceb6dff9e6cd89e5f5cf13121ab
+    name: Write to log repo
+    properties:
+      custom_json:
+        value: ${data['Trigger.Detection.DetectionID']}
+""")
+        assert not any("Trigger.Category" in i for i in validate.structural_check(str(f)))
+
+    @pytest.mark.parametrize("pin,ref,flagged", [
+        (None, "Trigger.Category.Investigatable.InvestigatableID", False),
+        (None, "Trigger.Detection.DetectionID", True),
+        ("~0", "Trigger.Detection.DetectionID", True),
+        ("~1", "Trigger.Detection.DetectionID", False),
+        ("~1", "Trigger.Category.Investigatable.InvestigatableID", True),
+    ])
+    def test_trigger_pin_selects_namespace(self, tmp_path, pin, ref, flagged):
+        """Confirmed live on NG-SIEM: unpinned reads Trigger.Category.*, ~1 reads
+        Trigger.Detection.*, and the other form fails release."""
+        pin_line = f"  version_constraint: {pin}\n" if pin else ""
+        f = tmp_path / "ns.yaml"
+        f.write_text(f"""\
+# Header
+name: Test
+trigger:
+  type: Signal
+  event: Investigatable/NGSIEM
+{pin_line}  next:
+    - Log
+actions:
+  Log:
+    id: 04c59ceb6dff9e6cd89e5f5cf13121ab
+    name: Write to log repo
+    properties:
+      custom_json:
+        value: ${{data['{ref}']}}
+""")
+        issues = [i for i in validate.structural_check(str(f)) if i.startswith("ERROR")]
+        assert any("Trigger.Category" in i and "Trigger.Detection" in i for i in issues) is flagged
 
     def test_base_investigatable_namespace_passes(self, tmp_path):
         f = tmp_path / "base_investigatable.yaml"
