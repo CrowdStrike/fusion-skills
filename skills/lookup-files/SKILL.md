@@ -103,9 +103,12 @@ The remote name must end in a lowercase `.csv` or `.json` and can't start with a
 ### Step 4: Verify
 
 ```bash
-../../scripts/python.sh scripts/get_lookup.py --name "ip-blocklist.csv"
-../../scripts/python.sh scripts/list_lookups.py --search "blocklist" --json
+../../scripts/python.sh scripts/get_lookup.py --name "ip-blocklist.csv"  # add --domain if you uploaded with one
+../../scripts/python.sh scripts/list_lookups.py --search "blocklist" --json  # lists only --domain (default: all)
 ```
+
+Two repositories can each hold a file with the same name. Without `--domain`, get,
+list, update, and delete all act on the `all` copy.
 
 ### Step 5: Use in CQL
 
@@ -135,14 +138,15 @@ field** (`src_ip`). Swapping them fails the query with `Can't find column`.
 ```
 
 Replace mode keeps the file's labels. Append and update send only the rows in
-`--file`, so use them for a large table that changes a few rows at a time. Pass
+`--file`, so use them for a large table that changes a few rows at a time. They
+work on CSV lookups only. Pass
 `--ignore-case` with `--mode update` to match keys without regard to case. Pass the
 same `--domain` the file was created with.
 
 ### Step 7: Delete
 
 ```bash
-../../scripts/python.sh scripts/delete_lookup.py --name "ip-blocklist.csv" --confirm
+../../scripts/python.sh scripts/delete_lookup.py --name "ip-blocklist.csv" --confirm  # pass the same --domain the file was created with
 ```
 
 ## Lookup Files from Workflows

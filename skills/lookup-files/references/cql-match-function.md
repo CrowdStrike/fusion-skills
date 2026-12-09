@@ -46,12 +46,20 @@ missing downstream.
 `create_lookup.py` uploads to the `all` repository (`search-all`) unless you pass
 `--domain`, so a query against `search-all` finds it. A query against the Falcon
 repository (`investigate_view`) doesn't: it returns `Can't find "<file>"`. The
-reverse also holds. An Event Query in a workflow follows the same rule: with
-`repo_or_view: search-all`, it finds a file uploaded to `all`. To use the same file
+reverse also holds, and `search-all` doesn't reach a file in `third-party` either.
+In a live test with one file in each of `all`, `falcon`, and `third-party`, a query
+against `search-all`, `investigate_view`, or `third-party` found only its own
+repository's file, and `base_sensor` found none. An Event Query in a workflow follows
+the same rule: with `repo_or_view: search-all`, it finds a file uploaded to `all`,
+and a Fusion lookup action with `lookup_file_repo: third-party` needs a query against
+`third-party`. To use the same file
 from both places, upload it to each
 (`create_lookup.py --domain falcon` for the Falcon repository). The docs say the
 same: "To use a lookup file across multiple views, you have to upload it to each
 view" ([Lookup Files](https://docs.crowdstrike.com/access?ft:originId=rdb0abf5)).
+
+`readFile()` reads CSV lookups only. On a `.json` file it fails with "is not in a
+supported file format".
 
 ## Examples
 

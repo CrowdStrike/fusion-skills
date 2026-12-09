@@ -24,8 +24,10 @@ path.
    `file_csv` output, and keep `output_files_only: false` so the JSON result fields stay populated
    for downstream actions too. End the query in `| tail(x)` so the export isn't cut off at the
    default 200 rows.
-3. **Wire the CSV to a lookup file.** Pass `file_csv` into the Create lookup file action with
-   `lookup_file_content_type: file`:
+3. **Wire the CSV to a lookup file.** Pass `file_csv` into the Save lookup file action with
+   `lookup_file_content_type: file`. Save creates the file on the first run and overwrites it on
+   later runs. Create lookup file fails from the second run on (`Lookup file with name: ... already
+   exists`), so it doesn't fit a scheduled export:
 
    ```yaml
    actions:
@@ -35,7 +37,7 @@ path.
        name: Export process events
        version_constraint: ~1
        next:
-         - CreateLookup
+         - SaveLookup
        properties:
          logscale_search_start_time: 1 day
          output_files_only: false                          # keep the JSON results too
@@ -50,9 +52,9 @@ path.
            search_query: '#event_simpleName=ProcessRollup2 | select([ComputerName, FileName]) | tail(10000)'
            start: 24h
            tags: []
-     CreateLookup:
-       id: 51c4db34ab30465f796d7550f3e3e97b   # Create lookup file
-       name: Create lookup file
+     SaveLookup:
+       id: 5fd1eee8678f5c1aafc4c7f2ed2e549c   # Save lookup file (create or overwrite)
+       name: Save lookup file
        version_constraint: ~1
        properties:
          lookup_file_content_file: ${data['QueryEvents.file_csv']}
@@ -74,7 +76,7 @@ path.
 | Action | Type | Purpose |
 |--------|------|---------|
 | Event Query | `Inline.QueryEvent` | Runs the query and, with CSV export on, exposes a `file_csv` output. `version_constraint: ~1` |
-| Create lookup file | `51c4db34ab30465f796d7550f3e3e97b` | Writes the CSV to a Next-Gen SIEM lookup table (see the lookup-files skill). `version_constraint: ~1` |
+| Save lookup file | `5fd1eee8678f5c1aafc4c7f2ed2e549c` | Writes the CSV to a Next-Gen SIEM lookup table, creating it or overwriting it (see the lookup-files skill). `version_constraint: ~1` |
 
 ## Common Pitfalls
 
@@ -91,8 +93,9 @@ path.
   (`bd97b8cdd275c4aa09564189f725ae24`) replaces the rows that match on
   `lookup_file_csv_key_columns` and adds the rest. Outside a workflow, the lookup-files skill's
   `update_lookup.py --mode append` or `--mode update --key-columns <cols>` does the same through
-  the entries endpoint. Falcon Fusion SOAR creates, overwrites, or updates at most 5 files per 30
-  seconds, and a workflow can only overwrite a lookup file that a workflow created.
+  the entries endpoint. The Fusion docs limit Create and Overwrite lookup file to 5 files per 30
+  seconds, and the catalog gives Save, Append, and Update the same limit. A workflow can only
+  overwrite a lookup file that a workflow created.
 
 ## When to Route Elsewhere
 

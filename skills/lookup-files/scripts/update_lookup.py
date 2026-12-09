@@ -15,8 +15,10 @@ Modes:
                        match keys without regard to case.
 
 append and update use the entries endpoint (PATCH .../lookupfiles-entries/v1), so
---file only needs the header and the rows that change. The file must already
-exist in --domain (default: all, the repository create_lookup.py uploads to).
+--file only needs the header and the rows that change. That endpoint takes CSV
+lookups only (a .json name fails with "File must be a CSV file."), so these modes
+reject a name that doesn't end in .csv. The file must already exist in --domain
+(default: all, the repository create_lookup.py uploads to).
 """
 
 import argparse
@@ -106,6 +108,20 @@ def update_entries(file_path, filename, mode, key_columns=None, ignore_case=Fals
     return _result(resp, filename, verb)
 
 
+def check_args(mode, key_columns, ignore_case, filename):
+    """Check the mode and key options against each other. Returns (ok, message)."""
+    if mode == "update" and not key_columns:
+        return False, "--mode update needs --key-columns"
+    if mode != "update" and (key_columns or ignore_case):
+        return False, "--key-columns and --ignore-case apply only to --mode update"
+    if mode in ("append", "update") and not filename.endswith(".csv"):
+        return False, (
+            f"--mode {mode} works on CSV lookups only. The entries endpoint "
+            f"rejects '{filename}' with 'File must be a CSV file.'"
+        )
+    return True, "OK"
+
+
 def main():
     """CLI entry point for updating a lookup file."""
     parser = argparse.ArgumentParser(
@@ -143,12 +159,9 @@ def main():
     args = parser.parse_args()
 
     key_columns = [c.strip() for c in (args.key_columns or "").split(",") if c.strip()]
-    if args.mode == "update" and not key_columns:
-        parser.error("--mode update needs --key-columns")
-    if args.mode != "update" and (key_columns or args.ignore_case):
-        parser.error("--key-columns and --ignore-case apply only to --mode update")
-
-    ok, msg = validate_file(args.file)
+    ok, msg = check_args(args.mode, key_columns, args.ignore_case, args.name)
+    if ok:
+        ok, msg = validate_file(args.file)
     if ok:
         ok, msg = validate_remote_name(args.name)
     if not ok:

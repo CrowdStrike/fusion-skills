@@ -144,18 +144,27 @@ class TestMain:
         assert captured["key_columns"] == "ip,host"
         assert captured["ignore_case"] == "true"
 
-    @pytest.mark.parametrize("extra", [
-        ["--mode", "update"],
-        ["--mode", "append", "--key-columns", "ip"],
-        ["--ignore-case"],
+    @pytest.mark.parametrize("name, extra, expected", [
+        ("remote.csv", ["--mode", "update"], "needs --key-columns"),
+        ("remote.csv", ["--mode", "append", "--key-columns", "ip"], "apply only to --mode update"),
+        ("remote.csv", ["--ignore-case"], "apply only to --mode update"),
+        ("remote.json", ["--mode", "append"], "CSV lookups only"),
+        ("remote.json", ["--mode", "update", "--key-columns", "ip"], "CSV lookups only"),
     ])
-    def test_main_rejects_key_options_that_dont_fit_the_mode(self, csv_file, monkeypatch, extra):
+    def test_main_rejects_options_that_dont_fit_the_mode(
+        self, csv_file, monkeypatch, capsys, name, extra, expected,
+    ):
+        monkeypatch.setattr(update_lookup, "get_ngsiem_client",
+                            lambda: pytest.fail("must not call the API"))
         monkeypatch.setattr(sys, "argv", [
-            "update_lookup.py", "--name", "remote.csv", "--file", str(csv_file), *extra,
+            "update_lookup.py", "--name", name, "--file", str(csv_file), "--json", *extra,
         ])
         with pytest.raises(SystemExit) as exc:
             update_lookup.main()
-        assert exc.value.code == 2
+        assert exc.value.code == 1
+        out = json.loads(capsys.readouterr().out)
+        assert out["success"] is False
+        assert expected in out["error"]
 
     def test_main_rejects_bad_remote_name_before_upload(self, csv_file, monkeypatch, capsys):
         monkeypatch.setattr(update_lookup, "get_ngsiem_client",

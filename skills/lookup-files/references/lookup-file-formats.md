@@ -40,13 +40,20 @@ Lookup files can also be uploaded as JSON.
 
 ### Requirements
 
-- **Valid JSON, as an array of objects or an object of objects.** Both shapes upload and match with `match()`.
+- **Valid JSON, as an array of objects or an object of objects.** Both shapes upload.
 - **Consistent schema.** Each object should have the same keys.
 - **UTF-8 encoding.**
 
+`match()` supports JSON only in "a limited form", and `readFile()` can't read a
+JSON lookup ([Lookup Files](https://docs.crowdstrike.com/access?ft:originId=rdb0abf5)).
+In a live test, `readFile()` on a `.json` file failed with "is not in a supported
+file format", and `update_lookup.py --mode append` or `--mode update` on one failed
+with `File must be a CSV file.` Use CSV unless the data is already JSON.
+
 ### Examples
 
-An array, where each object is a row:
+An array, where each object is a row. `match()` reads it like a CSV, with the
+object keys as columns:
 
 ```json
 [
@@ -64,13 +71,20 @@ An object, where each key names a row:
 }
 ```
 
+`match()` compares `field=` with the top-level keys, and `column=` doesn't change
+that: in a live test, `column=key` and `column=zzz` matched the same row, and with
+no `column=` the query didn't fail as it does for a missing CSV header. The key
+comes back only under the name you give `column=` and list in `include=`
+(`column=ip, include=[ip, category]`). Without that, read it from the event's own
+`field=`.
+
 ## Limits
 
 | Limit | Value |
 |-------|-------|
 | File size through the API | CSV 200 MB, JSON 100 MB |
 | Update frequency | The API docs say to update a file no more than once per hour |
-| Fusion workflow lookup actions | 10 MB per uploaded file, about 1 MB of inline text, and at most 5 files created, overwritten, or updated in 30 seconds |
+| Fusion Create and Overwrite lookup file | The docs give 10 MB per uploaded file, about 1 MB of inline text, and at most 5 files in 30 seconds. The action catalog's own field text says 100 MB and 900 KB, so stay under the docs' figures. The catalog gives Save, Append, and Update the same 5-in-30-seconds limit |
 | Console editor | Files under 1,000 rows and under 100 MB can be edited in place |
 
 Sources: [Next-Gen SIEM Lookup APIs](https://docs.crowdstrike.com/access?ft:originId=n53826fc),
@@ -81,11 +95,12 @@ The 5-files-per-30-seconds limit belongs to the Fusion actions. The API itself
 accepted 7 creates in under 10 seconds in a live test, but a rapid burst still
 goes against the once-per-hour guidance for any one file.
 
-For a large file that changes a few rows at a time, send only those rows:
+For a large CSV that changes a few rows at a time, send only those rows:
 `update_lookup.py --mode append` adds rows, and `--mode update --key-columns <cols>`
 replaces the rows whose key matches and adds the rest. Both use the entries
 endpoint (`PATCH /ngsiem-content/entities/lookupfiles-entries/v1`), so the upload
-holds the header and the changed rows, not the whole table.
+holds the header and the changed rows, not the whole table. The endpoint takes
+only CSV lookups, so `update_lookup.py` rejects a `.json` name in these modes.
 
 ## File Names
 
@@ -103,14 +118,18 @@ holds the header and the changed rows, not the whole table.
 ## Repositories (search domains)
 
 Each lookup file lives in one repository, and `match()` finds it only from a
-query that runs in that repository (see the cql-match-function reference). The
-scripts' `--domain` option names the repository:
+query that runs in that repository (see the cql-match-function reference). In a
+live test with one file in each of `all`, `falcon`, and `third-party`, a query
+against `search-all`, `investigate_view`, or `third-party` found only the file in
+its own repository, and a query against `base_sensor` found none of them. So
+`search-all` doesn't reach a file in `third-party` or `falcon`. The scripts'
+`--domain` option names the repository:
 
 | `--domain` | Repository | Notes |
 |------------|------------|-------|
 | `all` | All (`search-all`) | The default for every script. A query against `search-all`, including a workflow Event Query with `repo_or_view: search-all`, finds files here |
 | `falcon` | Falcon (`investigate_view`) | For queries that run against the Falcon repository |
-| `third-party` | Third Party | The repository the Fusion lookup actions use in the bundled tutorial playbook |
+| `third-party` | Third Party | The repository the Fusion lookup actions use in the bundled tutorial playbook. A query has to run against `third-party` to find files here |
 | `parsers-repository` | Parser Repository | Files used by log parsers |
 | `dashboards` | Dashboards | Read only: `list_lookups.py` and `get_lookup.py` accept it, and the API rejects writes and deletes there |
 
