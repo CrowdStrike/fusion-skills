@@ -178,4 +178,4 @@ Single fetch. Reads `resources[0]` from the API envelope and prints the executio
 ## Handoff
 
 - **Came from deployment?** You have a definition ID and a released workflow — start at step 2 (trigger).
-- **Execution failed?** If the YAML logic is wrong, return to the **authoring** skill to fix it, then re-import and re-release via **deployment** before triggering again.
+- **Execution failed?** If the YAML logic is wrong, return to the **authoring** skill to fix it, then re-import and re-release via **deployment** before triggering again. The definition you released is enabled, so re-import it with `import_workflows.py --replace --force-enabled`: it is the ID your own import returned, so no need to ask. Ask the user first only for an enabled definition you didn't import yourself.

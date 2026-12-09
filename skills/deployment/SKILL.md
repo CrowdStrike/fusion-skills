@@ -110,11 +110,24 @@ Workflow names must be unique within the tenant. `import_workflows.py` checks th
 If a duplicate is found and it's your own earlier attempt at the same workflow,
 iterate in place with `import_workflows.py --replace` (it deletes every existing
 definition with exactly that name, then re-imports; a name that differs only in
-case is left alone and reported as a duplicate). If the existing definition is
-**enabled**, `--replace` refuses: it may be the user's production workflow, and
-the replacement imports disabled, so replacing it stops the workflow until
-someone releases it again. Ask the user before re-running with `--replace
---force-enabled`. **Do not rename the
+case is left alone and reported as a duplicate). `--replace` refuses in two
+cases, reports `REFUSED (ENABLED)` or `REFUSED (DRAFT)` (not `DUPLICATE`), and
+deletes nothing:
+
+- **The existing definition is enabled.** The replacement imports disabled, so
+  replacing it stops the workflow until someone releases it again. If its ID is
+  one your own `import_workflows.py` run returned earlier in this session (you
+  imported, released, and tested it, and are now fixing it), re-run with
+  `--replace --force-enabled` without asking. For any other enabled definition,
+  ask the user first: it may be their production workflow. The script re-reads
+  `enabled` just before each delete, so a definition released after the import
+  started is caught too.
+- **It has an unpublished console draft that differs from the published
+  version.** The delete would lose the draft. Save it with `export_workflow.py
+  <definition_id> --draft --no-sanitize -o draft.yaml`, show the user, and
+  re-run with `--replace --discard-draft` once they agree.
+
+**Do not rename the
 workflow to `<name> v2` to get past the check** — a renamed copy leaves the old
 definition orphaned in the CID, and every retry sprawls another dead workflow.
 Keep the name stable across attempts; use `--replace` (or delete the old
@@ -209,10 +222,10 @@ All scripts add `common/scripts` to `sys.path` and import `get_client` from the 
 | Script | Purpose | Key flags |
 |--------|---------|-----------|
 | `query_workflows.py` | List, search, and check for existing workflows | `--list`, `--search TERM`, `--check-name NAME`, `--check-yaml FILE...`, `--json` |
-| `import_workflows.py` | Validate, dedupe, and import definitions | `FILE\|DIR...` (positional), `--skip-validate`, `--skip-duplicate-check`, `--replace`, `--force-enabled`, `--json` |
+| `import_workflows.py` | Validate, dedupe, and import definitions | `FILE\|DIR...` (positional), `--skip-validate`, `--skip-duplicate-check`, `--replace`, `--force-enabled`, `--discard-draft`, `--json` |
 | `release_workflow.py` | Release (enable) a definition by ID | `--id DEF_ID` (required), `--json` |
 | `delete_workflow.py` | Delete a definition by ID or exact name | `--id DEF_ID`, `--name NAME` (repeatable), `--yes`, `--json` (requires `--yes`) |
-| `export_workflow.py` | Export a deployed definition back to YAML | `DEF_ID` (positional), `-o FILE`, `--no-sanitize` (keeps recipients and config IDs) |
+| `export_workflow.py` | Export a deployed definition back to YAML | `DEF_ID` (positional), `-o FILE`, `--no-sanitize` (keeps recipients and config IDs), `--draft` (the unpublished console draft) |
 
 ### query_workflows.py
 
@@ -234,7 +247,7 @@ All scripts add `common/scripts` to `sys.path` and import `get_client` from the 
 ../../scripts/python.sh scripts/import_workflows.py ./workflows/          # Glob a directory
 ```
 
-Supports YAML and JSON definitions, batch mode (multiple files), and directory expansion (`*.yaml`/`*.yml`). Prints a per-file summary and exits non-zero if any file failed or was a duplicate. `--replace` can't be combined with `--skip-duplicate-check`, since it needs the duplicate check to find what to replace.
+Supports YAML and JSON definitions, batch mode (multiple files), and directory expansion (`*.yaml`/`*.yml`). Prints a per-file summary and exits non-zero if any file failed, was a duplicate, or was refused. With `--json`, a refused file's entry carries a `message` saying why. `--replace` can't be combined with `--skip-duplicate-check`, since it needs the duplicate check to find what to replace.
 
 ### release_workflow.py
 
@@ -258,8 +271,10 @@ Deletes a whole definition via the Workflows delete endpoint (FalconPy
 Deletion is permanent, so it prompts for confirmation unless `--yes` is passed
 (or `FUSION_SKILLS_SUPPRESS_CONFIRM=1` is set for test harnesses). `--json` can't
 prompt, so it refuses to delete without `--yes`. The API rejects a whole batch
-when any one ID is gone, so on a failed batch the script deletes each ID on its
-own and reports which ones went (`deleted`) and which didn't (`failed`). This is the
+with a 404 when any one ID is gone, and deletes none of them (verified live). On
+that error the script deletes each ID on its own and reports which ones went
+(`deleted`) and which didn't (`failed`). Any other batch error (auth, rate limit)
+would fail per ID too, so it is reported once. This is the
 supported way to *remove* a workflow — it is **not** a way to *edit* a deployed
 one: to change a workflow, fix the source YAML and re-import (see pitfall 5).
 
