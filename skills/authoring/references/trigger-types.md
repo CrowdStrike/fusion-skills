@@ -33,6 +33,10 @@ trigger:
 **All 30 of our production workflows use this type.** It's the most common trigger for
 automation that's called programmatically or from the Falcon UI.
 
+Read an On demand parameter with no prefix: `${data['device_id']}`. An On demand
+trigger has no `Trigger.Category` (release rejects it), but the common trigger
+fields such as `${data['Trigger.ObservedTime']}` resolve (both confirmed live).
+
 ### Parameter schema features
 
 - Uses JSON Schema draft-07
@@ -71,13 +75,30 @@ trigger:
     version_constraint: ~1
 ```
 
-**Pin the trigger with its `version_constraint`** (see the table below). Without it, a workflow that reads any `Trigger.*` field imports and passes the API dry run, but release fails with only "Workflow has validation errors and cannot be enabled". Confirmed live on the NG-SIEM trigger, where adding `version_constraint: ~1` is the whole fix; `validate.py` flags it there as an error and on other Signal triggers as a warning.
+### The trigger's `version_constraint` picks the field namespace
 
-A Signal trigger is identified by `event` + `name`, **not** by a hex `id`. Do NOT
-add an `id:` to a Signal trigger — exported workflows carry no trigger id, and it
-is not needed for import. (This corrects earlier guidance in this file that told
-authors to omit `event:` and rely on an `id:` — that was backwards and does not
-import.)
+A Signal trigger's pin decides where its payload fields live, the same way an
+action's pin decides its output paths. Confirmed live on the NG-SIEM, EPP,
+Identity, and Zero Trust triggers:
+
+| Trigger pin | Field namespace | Example |
+|-------------|-----------------|---------|
+| unpinned, or `~0` | `Trigger.Category.<...>` | `Trigger.Category.Investigatable.Severity`, `Trigger.Category.ZeroTrust.EventType.HostScoreChange.OverallScore` |
+| `~1` | the event's own namespace | `Trigger.Detection.Severity`, `Trigger.ZeroTrust.HostScoreChange.OverallScore`, `Trigger.Case.ID` |
+
+Reading the other namespace imports and passes the API dry run, then release
+fails with "Workflow has validation errors and cannot be enabled" (or "unknown
+variable"). `trigger_search.py --fields` prints the `~1` paths, so **pin the
+trigger with the `version_constraint` in the table below and use the paths
+`--fields` lists**. An unpinned trigger that reads only `Trigger.Category.*` is
+also valid (several Content Library exports use that form), but don't mix the
+two. `validate.py` flags a read in the namespace the pin doesn't expose. Fields
+common to every trigger, such as `Trigger.SourceEventID` and
+`Trigger.ObservedTime`, resolve either way.
+
+The `event:` field identifies a Signal trigger. Its `name:` is a display label
+only: a made-up name imports and releases. Do NOT add an `id:` to a Signal
+trigger. Exported workflows carry no trigger id, and import doesn't need one.
 
 ### Common Signal `event:` values (verified against `search_triggers`)
 
@@ -85,17 +106,23 @@ import.)
 |-----------------------|---------------------|----------------------|
 | `Detection` (EPP) | `Investigatable` | `~1` |
 | `Detection > NG-SIEM Detection` | `Investigatable/NGSIEM` | `~1` |
-| `Detection > Identity Detection` | `Investigatable/IDP` | `~0` |
-| `Phishing email > Microsoft O365` | `PhishingEmail/MicrosoftO365` | `~1` |
+| `Detection > Identity Detection` | `Investigatable/IDP` | `~1` |
+| `Phishing email > Microsoft 365 microsoft o365` | `PhishingEmail/MicrosoftO365` | `~1` |
 | `Receive email` | `MonitoredEmail` | `~1` |
 | `Zero Trust Assessment > Host assessment change` | `ZeroTrust/HostScoreChange` | `~1` |
 | `Case` | `Case` | `~1` |
 | `Case > Case Created` | `Case/Created` | `~1` |
 | `Audit event` | `FalconAudit` | `~1` |
 | `Recon notification` | `ReconNotification` | `~1` |
+| `Workflow execution` | `WorkflowExecution` | `~1` |
 
 For an event source not in this table, discover its `event:` (category) with
 `trigger_search.py` rather than guessing.
+
+The Identity Detection trigger reads `Trigger.Detection.*` (the `--fields` list)
+only when pinned to `~1`. The shipped
+`identity-response/identity-detection-auto-resolution.yaml` pairs `~0` with
+`Trigger.Category.Investigatable.*`, which is the valid unpinned form.
 
 ### Detection (EPP)
 
@@ -121,10 +148,11 @@ EPP detection payload fields live under the **`Trigger.Detection.EPP.*`** namesp
 - `${data['Trigger.Detection.DetectionID']}`, `${data['Trigger.Detection.Name']}`,
   `${data['Trigger.Detection.SeverityDisplayName']}`.
 
-**These are NOT under `Trigger.Category.Investigatable.*`** — that namespace is
-rejected at release as "unknown variable" for EPP triggers. Enrich indicators
-straight from the trigger payload (e.g. send `Process.SHA256` to VirusTotal);
-you do not need an Event Query to hydrate the detection.
+These are the `~1` paths. With the trigger pinned to `~1`,
+`Trigger.Category.Investigatable.*` is rejected at release as "unknown variable"
+(an unpinned trigger is the reverse; see the namespace table above). Enrich
+indicators straight from the trigger payload (e.g. send `Process.SHA256` to
+VirusTotal); you do not need an Event Query to hydrate the detection.
 
 **Severity is an integer (1-5) at `Trigger.Detection.Severity`, not a string.** Use numeric comparison in CEL conditions:
 
@@ -146,37 +174,51 @@ cel_expression: "data['Trigger.Detection.Severity'] == 'Critical'"
 
 #### NG-SIEM detection (`event: Investigatable/NGSIEM`)
 
-**NG-SIEM detections use a DIFFERENT variable namespace than EPP**, even though
-both are `Investigatable`-category Signal triggers. Do NOT reuse the
-`Trigger.Category.Investigatable.*` paths above — release validation rejects them
-as "variable not found". The **release-verified** NG-SIEM trigger fields are the
-detection's own metadata, all under `Trigger.Detection.*`:
+The NG-SIEM trigger follows the same pin rule as EPP. Pinned to `~1` (the table
+above), its fields are the detection's own metadata under `Trigger.Detection.*`.
+Unpinned, the same data is under `Trigger.Category.Investigatable.*`. Release
+rejects the namespace the pin doesn't expose (confirmed live both ways):
 
-| Field | EPP path | NG-SIEM path (release-verified) |
-|-------|----------|--------------------------------|
+| Field | Unpinned or `~0` | `~1` (release-verified) |
+|-------|------------------|-------------------------|
 | Detection ID | `Trigger.Category.Investigatable.InvestigatableID` | `Trigger.Detection.DetectionID` |
-| Severity (display) | `Trigger.Category.Investigatable.Severity` (int 1-5) | `Trigger.Detection.SeverityDisplayName` (string) |
-| Name | — | `Trigger.Detection.Name` |
-| Source URL | — | `Trigger.SourceEventURL` (verified in shipped `ngsiem/close-duplicate-detections.yaml`) |
+| Severity | `Trigger.Category.Investigatable.Severity` (int 1-5) | `Trigger.Detection.SeverityDisplayName` (string) |
+| Name | (not checked) | `Trigger.Detection.Name` |
+| Source URL | `Trigger.SourceEventURL` | `Trigger.SourceEventURL` (verified in shipped `ngsiem/close-duplicate-detections.yaml`) |
 
-**Bare `${Trigger.X.Y}` vs `${data['Trigger.X.Y']}`.** Use the **`data['...']`
-form inside string interpolation** — email `subject`/`body`, Charlotte AI
-`user_prompt`, comment text, any property whose value is a longer string:
-`${data['Trigger.Detection.DetectionID']}`. The **bare `${Trigger.X.Y}`** form is
-for **dedicated ID property fields** where the whole value is that one variable
-(e.g. `investigatable_id: ${Trigger.Detection.DetectionID}`). Release rejects the
-bare form used inside interpolated strings as "unknown variable". The shipped
+**Bare `${Trigger.X.Y}` vs `${data['Trigger.X.Y']}`.** Prefer the **`data['...']`
+form inside string interpolation** (email `subject`/`body`, Charlotte AI
+`user_prompt`, comment text, any property whose value is a longer string):
+`${data['Trigger.Detection.DetectionID']}`. It's the form `validate.py` and the
+null-safe `data[?'...']` variant expect. The **bare `${Trigger.X.Y}`** form is common
+in console exports for **dedicated ID property fields** where the whole value is
+that one variable (e.g. `investigatable_id: ${Trigger.Detection.DetectionID}`).
+Both forms released inside an interpolated string in live probes (NG-SIEM `~1`
+and On demand), so the choice is about consistency, not release. The shipped
 `close-duplicate-detections.yaml` uses both: bare for `investigatable_id:`,
 `data['...']`-wrapped for interpolated `detection_id:`.
 
-**Some NG-SIEM indicators ARE on the trigger — the ones `trigger_search.py
---fields Investigatable/NGSIEM` lists. Read those from the trigger directly; use
-an Event Query only for fields not in that list.** The rule is exactly the
-`--fields` output: a path it lists resolves at release, unless `--fields` marks
-it **NOT release-valid** (`Trigger.Detection.Description` and the
-`MitreAttack.*` fields are advertised but rejected); a path it does not list
-is rejected. Confirmed live with two release probes of identical shape (only the
-field name changed):
+**Some NG-SIEM indicators ARE on the trigger: the ones `trigger_search.py
+--fields Investigatable/NGSIEM` lists. Read those from the trigger directly (with
+the trigger pinned to `~1`); use an Event Query only for fields not in that
+list.** The rule is the `--fields` output:
+
+- A scalar path it lists resolves at release, unless `--fields` marks it **NOT
+  release-valid** (`Trigger.Detection.Description` is advertised but rejected).
+- A field marked **(list of objects)** holds a list, and release rejects a dotted
+  path into it. `Trigger.Detection.MitreAttack` is a list of `{Tactic, Technique}`
+  objects, so MITRE data is on the NG-SIEM payload, but you read it with a list
+  function: `data['Trigger.Detection.MitreAttack'].map(m, m.Tactic)` or
+  `data['Trigger.Detection.MitreAttack'].exists(m, m.Tactic == 'Persistence')`.
+  The same goes for `Trigger.Case.Alerts`, `Process.AssociatedFiles`, and the
+  other list-of-object fields on other triggers: `Trigger.Case.Alerts.ID` and
+  `Trigger.Detection.EPP.Process.AssociatedFiles.SHA256` fail release, and
+  `data['Trigger.Case.Alerts'].map(a, a.ID)` passes. `validate.py` flags the
+  dotted form.
+- A path it does not list is rejected.
+
+Confirmed live with two release probes of identical shape (only the field name
+changed):
 
 - `Trigger.Detection.NGSIEM.SourceIPs` (in the `--fields` list) — **released.**
 - `Trigger.Detection.NGSIEM.RemoteIP` (NOT in the list) — **release rejected it**:
@@ -283,7 +325,11 @@ trigger:
     version_constraint: ~1
 ```
 
-Available field: `${Trigger.Category.ZeroTrust.EventType.HostScoreChange.OverallScore}`
+Pinned to `~1` as above, read the score as
+`${data['Trigger.ZeroTrust.HostScoreChange.OverallScore']}`. An unpinned trigger
+exposes it as `${data['Trigger.Category.ZeroTrust.EventType.HostScoreChange.OverallScore']}`
+instead (the form the Fusion SOAR Workflow APIs page shows). Mixing them fails
+release (confirmed live).
 
 ### Audit event
 
@@ -338,12 +384,11 @@ a partial view of the notification. In the execution history of an
 exposed-credentials workflow, `EDRs` was missing from the payload entirely in 10
 of 40 runs, even with `HasNewlyDetectedCredentials` set to `true`. When it was
 present, it often held fewer records than the action below returned for the
-same notification, such as 3 instead of 20. It's an exception to the
-`--fields` rule above, too: `--fields` lists
-`Trigger.ReconNotification.EDRs.Email` and `.EDRs.HostName`, but release
-rejects both as unknown variables, because `EDRs` is a list of records (each
-with `Email` and `HostName` keys). `--fields` marks both as not release-valid,
-and `validate.py` flags a workflow that uses them.
+same notification, such as 3 instead of 20. `EDRs` is also a list of records
+(each with `Email` and `HostName` keys), so `--fields` prints it as a list of
+objects, and release rejects the dotted `Trigger.ReconNotification.EDRs.Email`
+and `.EDRs.HostName` as unknown variables. `validate.py` flags a workflow that
+uses them.
 
 Get the full set with the **Get exposed data records from a Recon notification**
 action instead. It's paginated: each call returns up to 500 records plus a
@@ -399,19 +444,29 @@ trigger:
         - FirstAction
     event: Schedule            # REQUIRED — the trigger category
     type: Scheduled
+    version_constraint: ~1
     schedule:
         time_cycle: "0 */6 * * *"   # cron expression — the field is time_cycle
-        start_date: ""              # empty unless bounding the start
-        end_date: ""                # empty unless bounding the end
+        start_date: ""              # "" or MM-DD-YYYY, e.g. "10-23-2026"
+        end_date: ""                # "" or MM-DD-YYYY
         tz: Etc/UTC                 # timezone — the field is tz, not timezone
         skip_concurrent: true       # skip a run if the previous one is still going
 ```
 
-A `schedule:` block is required only for a self-scheduled recurring workflow. An
-`event: Schedule` trigger with **no** `schedule:` block is also valid — that is a
-caller-scheduled job template, where the run cadence is supplied at execution time
-rather than baked into the definition (several Foundry sample workflows ship this
-shape).
+A standalone Scheduled workflow needs the `schedule:` block. Without it, the
+workflow imports but has validation errors and won't release (confirmed live).
+Foundry sample apps ship an `event: Schedule` trigger with no block, but that's an
+app template, not a standalone workflow.
+
+- **Dates.** `start_date` and `end_date` are `""` or `MM-DD-YYYY`, the form console
+  exports write. An ISO date such as `"2027-01-01"` fails release. The docs say to
+  remove an `end_date` line that's in the past before importing, or the import can
+  fail ([Manage Workflows](https://docs.crowdstrike.com/access?ft:originId=bb70fd80)).
+- **Pin.** Most Scheduled exports carry `version_constraint: ~1` on the trigger.
+- **Frequency.** The docs give 1 hour as the shortest schedule
+  ([docs](https://docs.crowdstrike.com/access?ft:originId=a33030655)). A
+  `*/15 * * * *` cron imported in a live probe, so `validate.py` doesn't enforce the
+  limit, but schedule hourly or slower.
 
 **Warning**: Disable scheduled workflows after testing to avoid rate limiting.
 
@@ -444,23 +499,36 @@ trigger:
 
 ---
 
-## Workflow execution / chaining (SubModel)
+## Calling one workflow from another
 
-Fires when triggered by another workflow. Used to build modular, composable
-automations. The trigger.type value is `SubModel`.
+To build a child workflow that another workflow calls, give the child an
+**On demand** trigger with the parameters it needs. Fusion makes each On demand
+workflow available as an action, and the parent calls it like any other action,
+passing those parameters ([Triggers](https://docs.crowdstrike.com/access?ft:originId=z19234b1),
+[Actions](https://docs.crowdstrike.com/access?ft:originId=p7d19355)).
 
-**FQL trigger.type value**: `SubModel`
+**Don't use `type: SubModel`.** `SubModel` is the loop-internal trigger in the
+JSON model (see `json-structure.md`), not a workflow trigger. A workflow with
+`type: SubModel` imports and passes the dry run, then fails release (confirmed
+live). None of the 1,185 workflows in the test CID use it. `validate.py` rejects
+it.
+
+## Workflow execution (Signal)
+
+To react when other workflows run or fail (for example, to alert on failures),
+use the **Workflow execution** Signal trigger. Its fields are under
+`Trigger.WorkflowExecution.*` when pinned to `~1` (confirmed live). Run
+`trigger_search.py --fields WorkflowExecution` for the list.
 
 ```yaml
 trigger:
     next:
         - FirstAction
-    name: SubModel
-    type: SubModel
+    name: Workflow execution
+    event: WorkflowExecution
+    type: Signal
+    version_constraint: ~1
 ```
-
-The parent workflow calls this child using an "Execute workflow" action,
-passing parameters that become available as trigger data.
 
 ---
 
@@ -499,8 +567,11 @@ trigger:
 
 Limits and notes: authentication is required (Basic, HMAC, or API key); a workflow
 can have only one webhook trigger; the payload must be raw JSON up to 1 MB; failed
-requests are not retried. Read the payload downstream from the `InboundWebhook`
-namespace (e.g. `${data['InboundWebhook.Data']}`).
+requests are not retried. Read the payload downstream under
+`Trigger.InboundWebhook.Data`: `${data['Trigger.InboundWebhook.Data']}` for the
+whole body, or `${data['Trigger.InboundWebhook.Data.report_id']}` for one field.
+This path comes from the six webhook workflows in the test CID that read the
+payload, all of which use it. It wasn't checked with a new webhook.
 
 ---
 
@@ -509,7 +580,7 @@ namespace (e.g. `${data['InboundWebhook.Data']}`).
 - **On demand** workflows can be executed via:
   - Falcon console → Workflow → Run
   - `POST /workflows/entities/execute/v1` with `definition_id` or `name`
-  - Another workflow's "Execute workflow" action
+  - Another workflow, which calls it as an action
 
 - **Event triggers** fire automatically — no manual execution needed.
   They cannot be tested with the execute endpoint; use mock executions instead.

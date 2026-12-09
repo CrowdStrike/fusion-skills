@@ -56,22 +56,24 @@ detection visibility for the Falcon Complete team; consult your Security Advisor
 
 ## Key Actions
 
-Every id and `version_constraint` below is copied directly from the source YAML.
+Every id below is copied directly from the source YAML. The `version_constraint` column gives
+the source's value and, where the live catalog disagrees, the value the rule gives.
 
 | Action | `id` | version_constraint |
 |--------|------|--------------------|
 | Event Query (`Inline.QueryEvent`) | `cdf5c3e0d69f156eaaf56c1f5d3f1b66` | `~1` |
 | Create variable | `702d15788dbbffdf0b68d8e2f3599aa4` | `~1` (class `CreateVariable`) |
 | Update variable | `6c6eab39063fa3b72d98c82af60deb8a` | `~1` (class `UpdateVariable`) |
-| Add tag to alert | `6de8a462880ad419680ed5c291b9413f` | `~0` (example omits it; correct explicit value is `~0` per the action catalog, no semantic_version) |
-| Add comment to detection | `7b77cb5d5ff2651cc51c7c4c610d54d1` | `~0` |
-| Set detection status | `beb56cc40d334583671ca91e6e390056` | `~0` |
+| Add tag to alert | `6de8a462880ad419680ed5c291b9413f` | `~1` (example omits it; the catalog reports `semantic_version` 1.0.2) |
+| Add comment to detection | `7b77cb5d5ff2651cc51c7c4c610d54d1` | `~0` in the source; `~1` by the catalog (1.0.2) |
+| Set detection status | `beb56cc40d334583671ca91e6e390056` | `~0` in the source; `~1` by the catalog (1.0.2) |
 
 The two `Inline.QueryEvent` actions carry `class: Inline.QueryEvent` and `~1`, which matches the
-authoring skill's rule that this native action uses `~1`. "Set detection status" is `~0` in the
-source, a useful reminder that a sophisticated-looking action can still be `~0`: the constraint is
-`~<major>` of the action's `semantic_version` (here it has none, so `~0`), not a guess from the
-action's name.
+authoring skill's rule that this native action uses `~1`. The constraint is `~<major>` of the
+action's `semantic_version`, read from `action_search.py --details`, not copied from an export.
+The Content Library export pins the tag, comment, and status actions `~0`, while the catalog
+reports 1.0.2 for all three, and console-built workflows pin them `~1`. None of the three has
+outputs, so the pin changes no path and both values release. Use `~1` for new work.
 
 ## When to Route Elsewhere
 
