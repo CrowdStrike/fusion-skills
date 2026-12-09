@@ -187,6 +187,11 @@ _NGSIEM_ARRAY_STRING_CMP_RE = re.compile(
 # the underscore identifies the LLM Completion operation.
 CHARLOTTE_LLM_ID_PREFIX = "bdfecafafdb44919a458fcf51d6b93a7_"
 
+# The CrowdStrike HTTP Request calls the Falcon platform API and requires a
+# credential. (The Cloud HTTP Request, 1ba474f407d9228fc8fa02cdce8ae8ef, can be
+# authored credential-less.)
+CROWDSTRIKE_HTTP_REQUEST_ID = "ad9b77de3da84531b79740e5b4076571"
+
 # The built-in "Send email" action. It has no class and is referenced by id, so
 # match on the id. Its recipient list property is `to`.
 SEND_EMAIL_ID = "07413ef9ba7c47bf5a242799f59902cc"
@@ -385,6 +390,21 @@ def _validate_action_properties(label, action, issues):
                 f"provides."
             )
 
+        # The CrowdStrike HTTP Request takes only UseExisting or CreateNew.
+        # Authored with none, it imports and releases, then every run fails
+        # with 'The value provided for "Authentication" is not one of the
+        # allowed values' (confirmed live). Only the Cloud HTTP Request can be
+        # authored credential-less.
+        if (str(action.get("id", "")) == CROWDSTRIKE_HTTP_REQUEST_ID
+                and properties.get("authentication_option") not in ("UseExisting", "CreateNew")):
+            issues.append(
+                f"ERROR: CrowdStrike HTTP Request '{label}' has no "
+                f"authentication_option. This action takes only 'UseExisting' "
+                f"(with the user's config_id and config_name) or 'CreateNew'. "
+                f"Without one it releases, then every run fails. Ask the user "
+                f"which saved credential to use. See references/http-actions.md."
+            )
+
     # Charlotte AI - LLM Completion (compound id, no class): requires a prompt
     # and a model name. Referenced by id only, so match on the plugin prefix.
     if str(action.get("id", "")).startswith(CHARLOTTE_LLM_ID_PREFIX):
@@ -547,8 +567,9 @@ def _check_alert_population_query(label, config, issues):
             f"can silently return nothing — do NOT use an Event Query. Use a "
             f"CrowdStrike HTTP Request (Inline.HTTPRequest) to "
             f"/alerts/queries/alerts/v2 with FQL severity_name:'High' and a "
-            f"created_timestamp bound (tenant-authenticated, no credential "
-            f"config). Enriching a detection the workflow already holds "
+            f"created_timestamp bound. It needs a console credential "
+            f"(authentication_option UseExisting or CreateNew). Enriching a "
+            f"detection the workflow already holds "
             f"(Ngsiem.alert.id=?id) stays an Event Query. See "
             f"references/event-query-vs-api.md."
         )

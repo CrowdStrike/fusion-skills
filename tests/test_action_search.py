@@ -82,17 +82,36 @@ class TestFormatActionDetails:
             "category": "action",
             "description": "Does stuff",
             "vendor": "CrowdStrike",
-            "properties": {
-                "device_id": {
-                    "type": "string",
-                    "description": "The device ID",
-                    "required": True,
-                },
-            },
+            "input_fields": [
+                {"name": "device_id", "display": "Device ID", "type": "string",
+                 "description": "The device ID"},
+                {"name": "to", "display": "Recipients", "type": "email", "multiple": True},
+            ],
         }
         output = action_search.format_action_details(action)
-        assert "device_id" in output
-        assert "(required)" in output
+        assert "Input fields (2)" in output
+        assert "device_id [string]  Device ID" in output
+        assert "to [email[]]" in output
+
+    def test_strict_options_listed(self):
+        action = {
+            "id": "x", "name": "LLM", "vendor": "CrowdStrike",
+            "input_fields": [{"name": "model_name", "type": "string", "source": {
+                "strict": True, "options": [{"id": "Claude Latest", "name": "Claude Latest"}]}}],
+            "output_fields": [{"name": "completion", "type": "string"}],
+            "legacy_namespace": "FaaS.nlpassistantapi.llminvocator_handler",
+        }
+        output = action_search.format_action_details(action)
+        assert "one of: Claude Latest" in output
+        assert "Output fields (1)" in output and "completion" in output
+        assert "<node>.FaaS.nlpassistantapi.llminvocator_handler.<field>" in output
+
+    def test_vendor_http_template_is_not_a_plugin(self):
+        action = {"id": "x", "name": "Zendesk - List tickets", "vendor": "Zendesk",
+                  "class": "Inline.HTTPRequest", "namespace": "http_request"}
+        output = action_search.format_action_details(action)
+        assert "config_id in workflow YAML" not in output
+        assert "authentication_option" in output
 
     def test_plugin_action_flagged(self):
         action = {
@@ -412,6 +431,14 @@ class TestSearchByVendor:
         results = action_search.search_by_vendor("Okta")
         assert results == resources
 
+    def test_wrong_case_vendor_falls_back_to_client_side(self, monkeypatch):
+        """FQL's vendor match is case-sensitive, so an empty result isn't 'absent'."""
+        monkeypatch.setattr(action_search, "_fql_vendor", lambda _v: [])
+        catalog = [{"id": "1", "name": "Okta Suspend", "vendor": "Okta"},
+                   {"id": "2", "name": "Other", "vendor": "Zscaler"}]
+        monkeypatch.setattr(action_search, "_paginate_all", lambda progress=False: catalog)
+        assert [r["id"] for r in action_search.search_by_vendor("okta")] == ["1"]
+
 
 def _mock_client_raising(monkeypatch, exc):
     """Patch get_client to a client whose search_activities raises *exc*."""
@@ -454,6 +481,12 @@ class TestFqlSearchErrorPaths:
         monkeypatch.setattr(action_search, "get_client", lambda: client)
         results = action_search._fql_search("x")
         assert [r["id"] for r in results] == ["1", "2", "3"]
+
+    def test_fql_name_filter_is_lowercased(self, monkeypatch):
+        """name:'HTTP' finds 0 live; name:'http' finds the HTTP actions."""
+        client = _mock_client(monkeypatch, [{"id": "1", "name": "Cloud HTTP Request"}])
+        action_search._fql_search("HTTP")
+        assert client.search_activities.call_args.kwargs["filter"] == "name:'http'"
 
     def test_fql_vendor_sends_quoted_vendor_filter(self, monkeypatch):
         resources = [{"id": "1", "name": "A", "vendor": "Okta"}]
@@ -795,12 +828,10 @@ class TestFormatDetailsExtra:
         output = action_search.format_action_details(action)
         assert "version_constraint : ~0" in output
 
-    def test_property_description_shown(self):
+    def test_field_description_shown(self):
         action = {
             "id": "x", "name": "A", "vendor": "CrowdStrike",
-            "properties": {
-                "field1": {"type": "string", "description": "a field", "required": False},
-            },
+            "input_fields": [{"name": "field1", "type": "string", "description": "a field"}],
         }
         output = action_search.format_action_details(action)
         assert "field1" in output

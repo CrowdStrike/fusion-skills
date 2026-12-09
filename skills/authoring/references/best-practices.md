@@ -117,20 +117,28 @@ The middle segment is the action's `Namespace` from `action_search.py --details`
 Pin `~1` and keep the long path, and release fails with
 `property "..." contains unknown variable "DeviceQuery.Device.query.devices"`.
 
-**So adding a `version_constraint` to an existing workflow is a two-part edit:**
-add the pin *and* shorten every `${data['...']}` reference to that action. Doing
-only the first produces YAML that imports and then fails at release. Confirmed
-against a live tenant for Device Query, Get device details, and Event Query.
+**So adding a `version_constraint` to Device Query, Get device details, or Event
+Query is a two-part edit:** add the pin *and* shorten every `${data['...']}`
+reference to that action. Doing only the first produces YAML that imports and then
+fails at release. Confirmed against a live tenant for those three.
+
+**It doesn't hold for every action.** The Charlotte AI LLM Completion action keeps
+its long path whether pinned to `~0` or unpinned:
+`${data['<node>.FaaS.nlpassistantapi.llminvocator_handler.completion']}` released
+both ways, and the short `${data['<node>.completion']}` failed release (code 2000).
+`action_search.py --details` prints the long form as its `Output path` line when an
+action has one. For an action not listed here, keep the path form the shipped
+examples use, and check with a release in a test CID before changing it.
 
 ---
 
 ## YAML authoring gotchas
 
 ### Workflow names must be unique per CID
-When re-importing a workflow, either:
-- Delete the existing definition first, or
-- Change the name in the YAML, or
-- Use the `name` query parameter on the import endpoint to override
+When re-importing a workflow, keep the name and re-import with
+`import_workflows.py --replace` (it deletes the same-name definition, then imports),
+or delete the existing definition first with `delete_workflow.py`. Don't rename it
+to get past the duplicate check: the old definition stays orphaned in the CID.
 
 ### PLACEHOLDER markers
 Templates use `PLACEHOLDER_*` markers. The `validate.py` pre-flight check catches these.
@@ -260,7 +268,12 @@ Install and configure the app in the CrowdStrike Store before using those action
 | Limit | Value |
 |-------|-------|
 | Loop iterations | 100,000 max |
-| Execution window | 7 days max |
-| Function call timeout | 15 minutes |
+| Python Script action | 60 s timeout |
+| Event Query action | 1,800 s (30 min) timeout |
+| HTTP Request action | 30 s default timeout, set per action and per retry |
 | API rate limit | 6,000 req/min per CID |
 | HTTP action response | 10 MB max, must be JSON object |
+
+The timeouts come from the Fusion SOAR actions docs
+(https://docs.crowdstrike.com/access?ft:originId=p7d19355). The docs give no
+overall execution-time cap for a workflow.

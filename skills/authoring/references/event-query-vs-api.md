@@ -33,12 +33,14 @@ logs, custom parsers) or when the API you need does not exist yet.
 When the question is about current state or existence, do NOT infer it from logs.
 Prefer, in order:
 
-1. **A native platform action**, if one exists — e.g. *CrowdStrike Cases → Search
-   Cases* (`filter: detection_ids:'<id>'`), or the Hosts / Incidents actions.
-   Discover these with `action_search.py`. No app, no code.
+1. **A native platform action**, if one exists. For cases it's *Query cases*
+   (`42b5eb476d3332ad443831c37eae5954`, `~1`), which filters by `alerts`, `aids`,
+   `hostnames`, `ips`, `status`, and similar inputs (read them with
+   `action_search.py --details`). The Hosts actions are another example. Discover
+   these with `action_search.py`. No app, no code.
 2. **A CrowdStrike HTTP Request** to the Falcon platform API when no native action
-   covers it — e.g. `/alerts/queries/alerts/v2`, `/detects/queries/detects/v1`.
-   Tenant-authenticated, standalone, no app. See `http-actions.md`.
+   covers it, e.g. `/alerts/queries/alerts/v2`. Standalone, no app, but it needs a
+   console credential. See `http-actions.md`.
 3. **A Foundry function calling FalconPy** — same API, more ceremony, but the app
    is distributable/certifiable and prompts for credentials on install. Belongs to
    the `foundry-skills` plugin (e.g. `Alerts.query_alerts_v2`). Choose this when the
@@ -52,9 +54,10 @@ A worked example: *"Has a case been created for this detection?"*
   workflow and join against detections. This answers a *different* question — "did
   this specific workflow run?" — and misses cases created manually, via the API, or
   by any other workflow. It is indirect, multi-repo, and brittle.
-- **Source of truth (correct):** *CrowdStrike Cases → Search Cases* with
-  `filter: detection_ids:'<detection_id>'`. Results > 0 means a case exists,
-  regardless of how it was created.
+- **Source of truth (correct):** the *Query cases* action with the detection's
+  alert ID in its `alerts` input. Results > 0 means a case exists, regardless of
+  how it was created. (The catalog has no native "Search Cases" action; the one
+  search finds is a third-party Exabeam plugin.)
 
 ## Falcon platform alerts, detections, and incidents
 
@@ -145,13 +148,14 @@ silently return zero. The split is about whether you already hold the object:
   platform API, NOT an Event Query (whether that population is in NG-SIEM is
   connector-dependent, so an Event Query can silently miss it). **Both options below
   call the same API; default to the first, mention the second for distribution:**
-  - **Default — a CrowdStrike HTTP Request** to the API endpoint directly
-    (`/alerts/queries/alerts/v2`, `/detects/queries/detects/v1`): tenant-authenticated,
-    no Foundry app. Per CrowdStrike guidance an HTTP Action is the right tool for the
-    vast majority of API integrations. FQL `severity_name:'High'+created_timestamp:>'now-24h'`
+  - **Default: a CrowdStrike HTTP Request** to the API endpoint directly
+    (`/alerts/queries/alerts/v2`). No Foundry app, but it needs a console credential
+    (`authentication_option: UseExisting` with the user's saved config). The Detects
+    API (`/detects/...`) is decommissioned and returns 404. Per CrowdStrike guidance
+    an HTTP Action is the right tool for the vast majority of API integrations. FQL `severity_name:'High'+created_timestamp:>'now-24h'`
     (use `severity_name`, not the numeric `severity` field). Downside: the workflow
     isn't distributable — export/import only, no credentials travel with it.
-  - **Foundry app + FalconPy `Alerts`/`Detects` function** (`query_alerts_v2`) — the
+  - **Foundry app + FalconPy `Alerts` function** (`query_alerts_v2`) — the
     same API via the FalconPy SDK; route to `foundry-skills`. More setup, but
     distributable/certifiable to other CIDs and prompts for credentials on install.
     Mention/suggest this only when the workflow needs to be shared or published.

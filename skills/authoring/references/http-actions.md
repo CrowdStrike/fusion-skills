@@ -2,19 +2,31 @@
 
 HTTP Actions call REST APIs directly from a workflow — no Falcon Foundry app
 required. They cover the majority of API integrations: threat-intel enrichment,
-notifications, and data lookups. All three types share `class: Inline.HTTPRequest`
-and `version_constraint: ~1`.
+notifications, and data lookups. All three base types share `class: Inline.HTTPRequest`
+and `version_constraint: ~1`. Vendor HTTP templates (Zendesk, Okta, and about 2,500
+others in the catalog) are also `Inline.HTTPRequest` but sit at `semantic_version`
+0.0.0, so they take `~0`. A wrong pin passes `validate.py` and import, then release
+fails with "Action was not found, please select a new action." Read the value from
+`action_search.py --details`.
 
 ## The three types
 
-| Type | Use for | Network | Auth |
-|------|---------|---------|------|
-| Cloud HTTP Request | External internet APIs (VirusTotal, Slack, Microsoft Graph) | Public internet from the Falcon platform | API key, Basic, OAuth 2.0 |
-| CrowdStrike HTTP Request | Falcon platform APIs | CrowdStrike endpoints (absolute, region host) | OAuth credential required (`config_id`) |
-| On-Premises HTTP Request | Internal APIs behind a firewall | Via a **static** host group (dynamic not supported; ≤20 hosts) | API key, Basic, OAuth |
+| Type | ID | Use for | Network | Auth |
+|------|----|---------|---------|------|
+| Cloud HTTP Request | `1ba474f407d9228fc8fa02cdce8ae8ef` | External internet APIs (VirusTotal, Slack, Microsoft Graph) | Public internet from the Falcon platform | API key, Basic, OAuth 2.0, or none at import (attach in the console) |
+| CrowdStrike HTTP Request | `ad9b77de3da84531b79740e5b4076571` | Falcon platform APIs | CrowdStrike endpoints (absolute, region host) | Credential required: `UseExisting` or `CreateNew` |
+| On-Premises HTTP Request | `50b8a7cc77ea4ebb9d0bbe96d8def095` | Internal APIs behind a firewall | Via a **static** host group (dynamic not supported; the docs recommend 20 hosts or fewer) | API key, Basic, OAuth |
 
-All three serialize to `class: Inline.HTTPRequest`. The type is a console-side
-distinction; discover the exact action ID with `action_search.py --search "HTTP"`.
+All three serialize to `class: Inline.HTTPRequest`, so the action ID is what picks
+the type. Cloud and On-Premises HTTP Requests (including Cloud HTTP Request
+templates) need a Falcon Next-Gen SIEM subscription. The CrowdStrike HTTP Request
+is available to every Fusion SOAR user
+([docs](https://docs.crowdstrike.com/access?ft:originId=h32c5622)).
+
+**Don't use the Cloud HTTP Request for the Falcon API.** Pointed at
+`/alerts/queries/alerts/v2` with no credential, it ends `Completed` with
+`response_status_code: 401` (confirmed live), so the workflow gets no data and no
+error. Use the CrowdStrike HTTP Request with a saved credential.
 
 ## The `http_transaction` block
 
@@ -34,7 +46,7 @@ MyRequest:
     http_transaction:
       request_http_method: GET             # GET | POST | PUT | DELETE | ...
       request_url: https://www.virustotal.com/api/v3/ip_addresses/${data['WorkflowCustomVariable.ip']}
-      request_content_type: NONE           # NONE | JSON
+      request_content_type: NONE           # NONE | JSON | PLAINTEXT | CSV | XML | FORM-URLENCODED
       request_headers: {}
       request_body: '{}'                   # present for POST/PUT; '{}' when none
 ```
@@ -60,7 +72,9 @@ MyRequest:
 in a credential configuration created in the Falcon console (CID-specific). The
 YAML at most references that config by `definition_id`.
 
-**Default: author credential-less, configure in the console after deploy.** For a
+**Default for a Cloud HTTP Request: author credential-less, configure in the
+console after deploy.** (This doesn't apply to the CrowdStrike HTTP Request, which
+needs a credential; see below.) For a
 fresh integration (VirusTotal, DomainTools, etc.) you almost never have a
 `definition_id` at authoring time, and you should NOT invent one. Author the HTTP
 Action with **no** `definition_id` and **no** `authentication_option` — the
@@ -137,17 +151,23 @@ console enforces that are easy to get wrong:
 - `class` is still `Inline.HTTPRequest` (same as a Cloud HTTP Request; the type is
   a console-side distinction).
 
-Common endpoints: `/alerts/queries/alerts/v2`, `/detects/queries/detects/v1`,
-`/incidents/queries/incidents/v1`, `/devices/combined/devices/v1`.
+Common endpoints: `/alerts/queries/alerts/v2`, `/alerts/entities/alerts/v2`,
+`/devices/combined/devices/v1`, and `/incidents/queries/incidents/v1` (listed as
+current in the docs, but it returned 404 on one test tenant, so check yours). Don't
+use `/detects/queries/detects/v1`: it returns 404 "API endpoint has been
+decommissioned". Alerts replaced it.
 
 **Querying alerts/detections (the common case).** To fetch a population of
 alerts, GET `/alerts/queries/alerts/v2` (then POST the returned IDs to
-`/alerts/entities/alerts/v2` with a JSON body `{"ids": [...]}` for full records).
+`/alerts/entities/alerts/v2` with a JSON body `{"composite_ids": [...]}` for full
+records). The v2 field is `composite_ids`. `{"ids": [...]}` is the v1 body, and v2
+rejects it with 400 "at least one identifier should be present in the request".
 Filter with FQL on **`severity_name`** — e.g. `severity_name:'High'` (or
 `'Critical'`) — NOT the numeric `severity` field, which is a different scale and
 will not match what a user means by "high-severity." Combine conditions with `+`
 (AND) and use relative times: `severity_name:'High'+created_timestamp:>'now-24h'`.
-This is the standalone, tenant-authenticated way to query the alert population; see
+This is the standalone way to query the alert population, with the credential you
+attach as above. See
 `event-query-vs-api.md` for when to use this vs. an Event Query vs. a Foundry
 function.
 
