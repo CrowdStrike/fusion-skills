@@ -18,7 +18,7 @@ The structure closely follows the **BPMN specification** but uses JSON as the se
 8. [CEL Expressions](#cel-expressions)
 9. [Data References](#data-references)
 10. [Custom Variables](#custom-variables)
-11. [Placeholders](#placeholders)
+11. [Placeholders (don't use them)](#placeholders-dont-use-them)
 12. [Complete Examples](#complete-examples)
 
 ---
@@ -74,7 +74,7 @@ The trigger defines what event starts the workflow.
 | `id` | string | Yes | Unique identifier from the triggers catalog |
 | `name` | string | Yes | Display name of the trigger |
 | `outgoing_flow` | string | Yes | Reference to the first flow node ID |
-| `trigger_type` | string | Yes | Type: `"Signal"`, `"On demand"`, `"Scheduled"`, `"SubModel"`, `"Inbound webhook"` |
+| `trigger_type` | string | Yes | Type: `"Signal"`, `"On demand"`, `"Scheduled"`, or `"Inbound webhook"` for a workflow. `"SubModel"` is only for the trigger inside a loop |
 | `version_constraint` | string | Yes | Semantic version constraint (e.g., `"~1"`) |
 | `parameters` | object | No | JSON Schema for on-demand trigger parameters |
 | `timer_event_definition` | object | No | Schedule configuration for scheduled triggers |
@@ -84,7 +84,7 @@ The trigger defines what event starts the workflow.
 - **Signal** - Event-driven (e.g., new detection, new alert)
 - **On demand** - Manual execution with optional parameters
 - **Scheduled** - Cron-based recurring execution
-- **SubModel** - Internal trigger for loop iterations
+- **SubModel** - Internal trigger for loop iterations only. A top-level workflow trigger of type SubModel imports but then fails release. A workflow that another workflow calls uses On demand.
 - **Inbound webhook** - Started by an external POST to a Fusion-generated URL; carries a `webhook_config` block instead of an `event`
 
 ### Scheduled Trigger (timer_event_definition)
@@ -153,7 +153,7 @@ Activities are the executable actions in a workflow (e.g., send email, contain d
       },
       "properties": {
         "to": ["<ask the user — a Falcon user or approved-domain address>"],
-        "subject": "Alert: ${data['Trigger.Category.Investigatable.Severity']}",
+        "subject": "Alert: ${data['Trigger.Detection.Severity']}",
         "msg": "A new detection was found."
       }
     }
@@ -162,11 +162,11 @@ Activities are the executable actions in a workflow (e.g., send email, contain d
 ```
 
 The `to` field must be a real recipient. The Send email action only delivers to
-Falcon users and **approved domains** for the CID — it rejects personal/unknown
+Falcon users and **approved domains** for the CID. It rejects personal/unknown
 domains, so a placeholder like `admin@example.com` fails at runtime. When a user
 requests email, **ask them for the address** (in headless/CI runs, use a plausible
 real address on the org's domain). Recipient emails, webhook URLs, and channel
-names are all user-specific — ask, never invent.
+names are all user-specific, so ask and never invent them.
 
 
 | Property | Type | Required | Description |
@@ -209,7 +209,7 @@ Flows connect nodes in the graph and optionally carry conditions.
       "target": "activity_1",
       "condition": {
         "display": ["Severity is Critical or High"],
-        "cel_expression": "data['Trigger.Category.Investigatable.Severity'] >= 4"
+        "cel_expression": "data['Trigger.Detection.Severity'] >= 4"
       }
     }
   }
@@ -406,7 +406,7 @@ Conditions and data transformations use [Google Common Expression Language (CEL)
 // Detection severity is NUMERIC, not a string label. Branch with >=, ==, else:
 //   Critical/High => Severity >= 4, Medium => Severity == 3, Low => else.
 // Do NOT compare against 'Critical'/'High' strings.
-data['Trigger.Category.Investigatable.Severity'] >= 4
+data['Trigger.Detection.Severity'] >= 4
 
 // Comparison
 data['activity_1.Namespace.count'] > 5
@@ -457,13 +457,19 @@ cs.map.mergeDeep([data['Map1'], data['Map2']])
 
 ### Trigger Output Fields
 
-Reference trigger data using the trigger's field path:
+Reference trigger data using the trigger's field path. These are the paths of an
+EPP trigger pinned to `~1`, which is what `trigger_search.py --fields` lists:
 
 ```
-${data['Trigger.Category.Investigatable.InvestigatableID']}
-${data['Trigger.Category.Investigatable.Severity']}
-${data['Trigger.Category.Investigatable.Product.EPP.Sensor.Hostname']}
+${data['Trigger.Detection.DetectionID']}
+${data['Trigger.Detection.Severity']}
+${data['Trigger.Detection.EPP.Sensor.Hostname']}
 ```
+
+The trigger's `version_constraint` picks the namespace. An unpinned (or `~0`)
+trigger exposes the same data under `Trigger.Category.*`, such as
+`Trigger.Category.Investigatable.Severity`, and release rejects the namespace the
+pin doesn't expose. See the namespace table in `trigger-types.md`.
 
 ### Activity Output Fields
 
@@ -537,36 +543,18 @@ ${data['WorkflowCustomVariable.results']}
 
 ---
 
-## Placeholders
+## Placeholders (don't use them)
 
-When requirements are ambiguous, use placeholder constructs.
+The console's model has a placeholder activity (`"id": "placeholder"`) and a
+`cs.placeholder.new(...)` CEL function for an unfinished design. Don't write either
+into a workflow. The placeholder activity imports and passes the API dry run, then
+fails release. `cs.placeholder.new(...)` releases, so a placeholder condition would
+ship and evaluate a stand-in. Both break the no-placeholders rule in `AGENTS.md`,
+and `validate.py` rejects both.
 
-### Placeholder Activity
-
-Used when it's unclear which action should be used:
-
-```json
-{
-  "activity_3": {
-    "id": "placeholder",
-    "name": "Placeholder",
-    "class": "Default",
-    "flows": { "incoming": "flow_5", "outgoing": "flow_6" },
-    "properties": {
-      "task_name": "Notify the user",
-      "reason": "Multiple notification actions available: Slack, Email, Teams."
-    }
-  }
-}
-```
-
-### Placeholder CEL Function
-
-Used when a condition is ambiguous:
-
-```cel
-cs.placeholder.new("Is the alert serious?", "The meaning of 'serious' needs to be defined.")
-```
+When the requirement is unclear, resolve the real action ID with
+`action_search.py`, or ask the user which action or condition they mean. Write the
+workflow only once every action and expression is real.
 
 ---
 
@@ -593,7 +581,7 @@ cs.placeholder.new("Is the alert serious?", "The meaning of 'serious' needs to b
         "class": "Default",
         "flows": { "incoming": "flow_2", "outgoing": "flow_9" },
         "properties": {
-          "investigatable_id": "${data['Trigger.Category.Investigatable.InvestigatableID']}",
+          "investigatable_id": "${data['Trigger.Detection.DetectionID']}",
           "status": "in_progress"
         }
       },
@@ -607,8 +595,8 @@ cs.placeholder.new("Is the alert serious?", "The meaning of 'serious' needs to b
           "subject": "[URGENT] - Falcon Overwatch Detection",
           "msg": "The Falcon Overwatch team has detected activity in your environment.",
           "_fields": [
-            "${data['Trigger.Category.Investigatable.Severity']}",
-            "${data['Trigger.Category.Investigatable.Product.EPP.Sensor.Hostname']}"
+            "${data['Trigger.Detection.Severity']}",
+            "${data['Trigger.Detection.EPP.Sensor.Hostname']}"
           ]
         }
       },
@@ -618,7 +606,7 @@ cs.placeholder.new("Is the alert serious?", "The meaning of 'serious' needs to b
         "class": "Default",
         "flows": { "incoming": "flow_4", "outgoing": "flow_8" },
         "properties": {
-          "device_id": "${data['Trigger.Category.Investigatable.Product.EPP.Sensor.SensorID']}",
+          "device_id": "${data['Trigger.Detection.EPP.Sensor.SensorID']}",
           "note": "Contained due to Overwatch based detection"
         }
       },
@@ -629,7 +617,7 @@ cs.placeholder.new("Is the alert serious?", "The meaning of 'serious' needs to b
         "flows": { "incoming": "flow_8", "outgoing": "flow_7" },
         "properties": {
           "comment": "System has been automatically contained via a Workflow",
-          "investigatable_id": "${data['Trigger.Category.Investigatable.InvestigatableID']}"
+          "investigatable_id": "${data['Trigger.Detection.DetectionID']}"
         }
       }
     },
@@ -644,7 +632,7 @@ cs.placeholder.new("Is the alert serious?", "The meaning of 'serious' needs to b
         "target": "gateway_parallel_2",
         "condition": {
           "display": ["Tactic is equal to Falcon Overwatch"],
-          "cel_expression": "data['Trigger.Category.Investigatable.Product.EPP.Behavior.TacticName'] == 'Falcon Overwatch'"
+          "cel_expression": "data['Trigger.Detection.EPP.Behavior.TacticName'] == 'Falcon Overwatch'"
         }
       },
       "flow_7": { "source": "activity_4", "target": "end", "condition": {} },
@@ -700,7 +688,7 @@ cs.placeholder.new("Is the alert serious?", "The meaning of 'serious' needs to b
         "target": "activity_1",
         "condition": {
           "display": ["Entity type is Unmanaged AND Confidence is High AND IP matches 10.0.0.*"],
-          "cel_expression": "data['Trigger.Category.AssetManagement.Change.NewUnmanagedUnsupportedAsset.EntityType'] == 'EntityTypeUnmanaged' && data['Trigger.Category.AssetManagement.Change.NewUnmanagedUnsupportedAsset.Confidence'] == 'ConfidenceHigh' && data['Trigger.Category.AssetManagement.Change.NewUnmanagedUnsupportedAsset.IPAddress'].matches('^10.0.0.*')"
+          "cel_expression": "data['Trigger.AssetManagement.NewUnmanagedUnsupportedAsset.EntityType'] == 'EntityTypeUnmanaged' && data['Trigger.AssetManagement.NewUnmanagedUnsupportedAsset.Confidence'] == 'ConfidenceHigh' && data['Trigger.AssetManagement.NewUnmanagedUnsupportedAsset.IPAddress'].matches('^10.0.0.*')"
         }
       }
     },
@@ -746,7 +734,7 @@ cs.placeholder.new("Is the alert serious?", "The meaning of 'serious' needs to b
               "class": "Default",
               "flows": { "incoming": "flow_6", "outgoing": "flow_5" },
               "properties": {
-                "Device": "${data['Trigger.Category.AssetManagement.Change.NewUnmanagedUnsupportedAsset.IPAddress']}",
+                "Device": "${data['Trigger.AssetManagement.NewUnmanagedUnsupportedAsset.IPAddress']}",
                 "device_id": "${data['activity_1.Device.query.devices.#']}"
               }
             }

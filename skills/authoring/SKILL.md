@@ -160,16 +160,13 @@ and whether it is a plugin action (needs a `config_id`).
 ../../scripts/python.sh scripts/trigger_search.py --fields Investigatable/EPP   # payload field paths
 ```
 
-Valid trigger types: **On demand**, **Signal**, **Scheduled**, **SubModel**, **Inbound webhook**.
+Valid trigger types: **On demand**, **Signal**, **Scheduled**, **Inbound webhook** (`SubModel` is loop-internal and fails release).
 For most automation, use **On demand** (callable via API and the Falcon UI).
 
-A **Signal** trigger MUST carry an `event:` field (the trigger category, e.g.
-`Investigatable/NGSIEM`) — without it, import fails with `code 2003: "unknown
-trigger event named "`. Find the value with `trigger_search.py --events` and do
-NOT add a hex `id` to the trigger. For a Signal trigger, discover the exact
-payload field paths (the `${data['Trigger....']}` references you can read
-downstream) with `trigger_search.py --fields <category>` — do NOT guess them.
-See `references/trigger-types.md`.
+A **Signal** trigger MUST carry an `event:` field (e.g. `Investigatable/NGSIEM`).
+Without it, import fails with `code 2003`. Find it with `--events`, and add no hex
+`id`. Pin it (`~1`) and read the paths `--fields <category>` prints. An unpinned
+trigger exposes `Trigger.Category.*` instead. See `references/trigger-types.md`.
 
 ### 3. Author the YAML from a template
 

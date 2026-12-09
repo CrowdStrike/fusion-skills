@@ -24,14 +24,18 @@ where each is covered in depth and verified live.
 ## Pattern
 
 1. **Trigger on the NG-SIEM Detection.** Use a Signal trigger on the `Detection`
-   category, `event: Investigatable/NGSIEM`. Mock the trigger with Custom JSON so
+   category, `event: Investigatable/NGSIEM`, pinned with `version_constraint: ~1`
+   so its fields are the `Trigger.Detection.*` paths `trigger_search.py --fields`
+   lists. Mock the trigger with Custom JSON so
    you can iterate without waiting for a real detection. See
-   `references/trigger-types.md`.
+   `../skills/authoring/references/trigger-types.md`.
 2. **Filter with a condition (fail closed).** Add a condition that continues only
    for the detections you care about (the guide checks `Vendors includes
    Anthropic`); the ELSE branch ends the workflow (or prints a "no action"
-   message). A condition MUST have both a TRUE path and an ELSE/default, or
-   release validation rejects it - see `references/yaml-schema.md`.
+   message). Every condition needs a match expression (`cel_expression` or
+   `expression`). Its `else:` branch is optional, but a condition with `else:` and
+   no expression breaks the workflow list for the whole CID. See
+   `../skills/authoring/references/yaml-schema.md`.
 3. **Hydrate with an event query.** The Signal trigger carries common fields but
    not the full detection. Query Next-Gen SIEM to get the rest. **Match the
    trigger's composite `DetectionID` against `Ngsiem.alert.id`, NOT
@@ -40,14 +44,14 @@ where each is covered in depth and verified live.
    connector's underlying events (e.g. `Ngsiem.alert.id = ?detectID` plus the
    vendor event/activity filters) rather than the detection record. Which
    detection types can be hydrated by Event Query versus need a Get Detection
-   Details action is covered in `references/event-query-vs-api.md` - read it
+   Details action is covered in `../skills/authoring/references/event-query-vs-api.md` - read it
    before authoring the query.
 4. **Extract variables from the results.** Create variables (with explicit types)
    and populate them from the query results with CEL - e.g. parse a timestamp with
    `.substring(...)`, or filter-and-map an array of IPs with
    `.filter(...).map(...).distinct()`. Defensive CEL (null/size guards before
    indexing) is covered in `use-cases/event-queries.md` and
-   `references/cel-expressions.md`.
+   `../skills/authoring/references/cel-expressions.md`.
 5. **Gate on the extracted values.** Add a second condition on the extracted
    variables (the guide checks whether the event hour falls outside business
    hours). ELSE prints a "no unusual activity" message and ends.
@@ -57,7 +61,7 @@ where each is covered in depth and verified live.
    downstream with
    `cs.json.decode(data['<Node>.FaaS.nlpassistantapi.llminvocator_handler.completion']).<field>`.
    The decode path, the "no code fence" instruction, and HTML-email formatting are
-   covered in `references/charlotte-ai-action.md` and
+   covered in `../skills/authoring/references/charlotte-ai-action.md` and
    `use-cases/http-actions.md` (LLM formatting section).
 7. **Notify.** Send the decoded `subject` and `html_email` via a Send email action
    with `msg_type: html`. Prompt the user for the recipient - never hardcode one.
@@ -84,12 +88,12 @@ where each is covered in depth and verified live.
   (`| xdr_type != correlation-rule-detection | report_name != *`) — an unfiltered
   `results[0]` is the most common silent-empty/wrong-row failure. Event Query is how
   you reach the event-level detail; a Get Detection Details action returns the
-  detection object instead. See `references/event-query-vs-api.md`.
+  detection object instead. See `../skills/authoring/references/event-query-vs-api.md`.
 - **Hydrated events use normalized field names, and there can be hundreds of
   them.** Read `source.ip`, `host.hostname`, `user.name` and similar, not
   `IpAddress`/`HostName`/`UserName` (empty on nearly every detection). Collapse the
   events to one row of indicators in the query with `coalesce()` and `groupBy`, as
-  shown in `references/event-query-vs-api.md`, so `results[0]` isn't just whichever
+  shown in `../skills/authoring/references/event-query-vs-api.md`, so `results[0]` isn't just whichever
   event came first.
 - **Charlotte AI needs credits**, and the org must opt in. A workflow that invokes
   it will not produce a summary in a tenant without them.
@@ -105,5 +109,5 @@ where each is covered in depth and verified live.
 Fetching a *population* of detections the workflow does not already hold ("all
 high-severity detections today") is a Falcon platform API call (CrowdStrike HTTP
 Request), not an Event Query - see `use-cases/http-actions.md` and
-`references/event-query-vs-api.md`. Keep this use case for responding to a single
+`../skills/authoring/references/event-query-vs-api.md`. Keep this use case for responding to a single
 detection that fired the trigger.
