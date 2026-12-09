@@ -28,7 +28,7 @@ review and scope that workflow, and how to author an equivalent one from scratch
    detection products, so add a condition node whose parameter is `Product` and
    narrow to the detection type(s) the agent is meant to handle. Compare against
    the product's value, not its display string: `EPP` or `NGSIEM` (as
-   `examples/notifications/network-contain-endpoint-on-detection.yaml` does), not
+   `skills/authoring/examples/notifications/network-contain-endpoint-on-detection.yaml` does), not
    "EPP Detection" or "NG-SIEM Detection". Without this the agent runs (and spends
    Charlotte AI credits) on every detection in the tenant.
 3. **Invoke the agent.** Read the published agent's Agent action with

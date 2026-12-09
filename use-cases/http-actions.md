@@ -25,7 +25,7 @@ response, authored as workflow YAML and deployed directly to a CID.
    - **CrowdStrike HTTP Request** — Falcon platform APIs. It needs an OAuth credential configured
      on the action in the console (an API client's ID and secret, with the scopes the endpoint
      needs). Unlike a Cloud HTTP Request, it has no credential-less option. See
-     `examples/tutorials/crowdstrike-http-request-falcon-api.yaml`.
+     `skills/authoring/examples/tutorials/crowdstrike-http-request-falcon-api.yaml`.
    - **On-Premises HTTP Request** — internal APIs behind a firewall, reached via a static host group.
 2. **Author a Cloud HTTP Request credential-less by default.** For a fresh integration you won't
    have a credential `definition_id` yet — omit it and leave authentication unset. The action imports with

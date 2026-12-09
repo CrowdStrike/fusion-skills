@@ -46,17 +46,16 @@ summarize:
     `use-cases/charlotte-agent-invocation.md`.
 - **No `class:` field.** Vendor/plugin actions are referenced by `id:` only
   (contrast the `Inline.*` actions, which set `class:`).
-- **Inputs.** `user_prompt` and `model_name` are required. `model_name` takes only
-  the values `action_search.py --details` lists (e.g. `Claude Latest`). Optional:
-  `temperature` (default 0.1), `json_schema`, `stop_words`, and `data_to_include`.
-  The docs say not to use a stop sequence together with a JSON schema.
+- **Inputs (`properties`).** `user_prompt` (supports `${data[...]}`
+  interpolation) and `model_name` are required. `model_name` takes only the values
+  `action_search.py --details` lists (e.g. `Claude Latest`). Optional:
+  `temperature` (default 0.1), `json_schema` (forces structured JSON output),
+  `stop_words`, and `data_to_include`. The docs say not to use a stop sequence
+  together with a JSON schema.
 - **Credits.** Each run of this action uses a Charlotte AI credit, and the actions
   appear only with a Charlotte AI subscription
   ([docs](https://docs.crowdstrike.com/access?ft:originId=p7d19355)). Credits reset
   monthly ([docs](https://docs.crowdstrike.com/access?ft:originId=dab0e12b)).
-- **Inputs (`properties`):** `user_prompt` (the prompt; supports `${data[...]}`
-  interpolation), `model_name` (e.g. `"Claude Latest"`), `temperature`
-  (e.g. `0.1`), and optional `json_schema` (forces structured JSON output).
 - **Output — decode it.** The `completion` output is a JSON **string**, so wrap
   it in `cs.json.decode()` to read fields:
   ```

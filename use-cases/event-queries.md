@@ -112,7 +112,7 @@ code-driven querying belongs in a function.
 (an API client with the **Alerts** scope). No app is needed, and it's the right tool for most API
 integrations.
 > **Mention** the alternative when the workflow must be shared: a **Foundry app + FalconPy
-> `Alerts`/`Detects` function** (route to **foundry-skills**) — distributable/certifiable, prompts
+> `Alerts` function** (route to **foundry-skills**) — distributable/certifiable, prompts
 > for creds on install. This does NOT apply to *enriching a detection
 > you already hold* — when the workflow was triggered on a **first-party or third-party** detection
 > and has its ID, an Event Query like `Ngsiem.alert.id = ?detectID` to pull more fields is the right

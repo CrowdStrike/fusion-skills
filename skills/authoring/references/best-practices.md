@@ -274,6 +274,6 @@ Install and configure the app in the CrowdStrike Store before using those action
 | API rate limit | 6,000 req/min per CID |
 | HTTP action response | 10 MB max, must be JSON object |
 
-The timeouts come from the Fusion SOAR actions docs
-(https://docs.crowdstrike.com/access?ft:originId=p7d19355). The docs give no
+The timeouts come from the
+[Fusion SOAR actions docs](https://docs.crowdstrike.com/access?ft:originId=p7d19355). The docs give no
 overall execution-time cap for a workflow.

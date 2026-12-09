@@ -20,7 +20,7 @@ fails with "Action was not found, please select a new action." Read the value fr
 All three serialize to `class: Inline.HTTPRequest`, so the action ID is what picks
 the type. Cloud and On-Premises HTTP Requests (including Cloud HTTP Request
 templates) need a Falcon Next-Gen SIEM subscription. The CrowdStrike HTTP Request
-is available to every Fusion SOAR user
+is available to every Falcon Fusion user
 ([docs](https://docs.crowdstrike.com/access?ft:originId=h32c5622)).
 
 **Don't use the Cloud HTTP Request for the Falcon API.** Pointed at

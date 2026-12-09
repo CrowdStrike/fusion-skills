@@ -79,7 +79,8 @@ trigger:
 
 A Signal trigger's pin decides where its payload fields live, the same way an
 action's pin decides its output paths. Confirmed live on the NG-SIEM, EPP,
-Identity, and Zero Trust triggers:
+Identity, Zero Trust, Case, Workflow execution, Audit event, Phishing email, and
+Host state triggers:
 
 | Trigger pin | Field namespace | Example |
 |-------------|-----------------|---------|
@@ -92,9 +93,12 @@ variable"). `trigger_search.py --fields` prints the `~1` paths, so **pin the
 trigger with the `version_constraint` in the table below and use the paths
 `--fields` lists**. An unpinned trigger that reads only `Trigger.Category.*` is
 also valid (several Content Library exports use that form), but don't mix the
-two. `validate.py` flags a read in the namespace the pin doesn't expose. Fields
-common to every trigger, such as `Trigger.SourceEventID` and
-`Trigger.ObservedTime`, resolve either way.
+two. Unpinned or `~0`, every other namespace fails release, including the
+event's own (`Trigger.ZeroTrust.*`, `Trigger.Case.*`). The eight fields common to
+every trigger resolve either way: `Trigger.ID`, `Trigger.Category`, `Trigger.CID`,
+`Trigger.Name`, `Trigger.SourceEventID`, `Trigger.SourceEventURL`,
+`Trigger.SpecVersion`, and `Trigger.ObservedTime`. `validate.py` flags a read in
+a namespace the pin doesn't expose.
 
 The `event:` field identifies a Signal trigger. Its `name:` is a display label
 only: a made-up name imports and releases. Do NOT add an `id:` to a Signal
@@ -194,7 +198,9 @@ null-safe `data[?'...']` variant expect. The **bare `${Trigger.X.Y}`** form is c
 in console exports for **dedicated ID property fields** where the whole value is
 that one variable (e.g. `investigatable_id: ${Trigger.Detection.DetectionID}`).
 Both forms released inside an interpolated string in live probes (NG-SIEM `~1`
-and On demand), so the choice is about consistency, not release. The shipped
+and On demand), so for a scalar the choice is about consistency, not release. A
+list of objects is the exception: call a method on it only in the `data['...']`
+form. The shipped
 `close-duplicate-detections.yaml` uses both: bare for `investigatable_id:`,
 `data['...']`-wrapped for interpolated `detection_id:`.
 
@@ -213,8 +219,10 @@ list.** The rule is the `--fields` output:
   The same goes for `Trigger.Case.Alerts`, `Process.AssociatedFiles`, and the
   other list-of-object fields on other triggers: `Trigger.Case.Alerts.ID` and
   `Trigger.Detection.EPP.Process.AssociatedFiles.SHA256` fail release, and
-  `data['Trigger.Case.Alerts'].map(a, a.ID)` passes. `validate.py` flags the
-  dotted form.
+  `data['Trigger.Case.Alerts'].map(a, a.ID)` passes. Keep the `data['...']`
+  wrapper: the bare `${Trigger.Case.Alerts.map(a, a.ID)}` and
+  `${Trigger.Case.Alerts.size()}` forms fail release. `validate.py` flags both
+  the dotted and the bare form.
 - A path it does not list is rejected.
 
 Confirmed live with two release probes of identical shape (only the field name
