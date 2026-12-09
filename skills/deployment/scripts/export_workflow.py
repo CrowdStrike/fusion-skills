@@ -7,15 +7,19 @@ Workflows > (workflow) > Export. Use this to capture a live workflow as a
 reproducible artifact, verify what a deployed definition actually contains,
 or ground a new example in a real export.
 
-By default the export is PII-sanitized: the platform strips authoring
-metadata such as `last_modified_by` / `last_modified_by_user` (which can carry
-an author's email) before returning the YAML. Pass --no-sanitize only when you
-deliberately need the raw definition and understand it may contain PII.
+By default the export is sanitized. Comparing sanitized and raw exports of
+existing workflows, sanitizing removed `config_id` and `config_name` lines,
+switched `authentication_option: UseExisting` to `CreateNew`, emptied email
+`to:` lists, and removed people's names from lists such as approvers. Neither
+form carries `last_modified_by` metadata. So a sanitized export is safe to
+share but won't re-import as a working copy of a credentialed or emailing
+workflow. Pass --no-sanitize to keep those values, and review the file before
+committing or sharing it.
 
 Usage:
     python export_workflow.py <definition_id>                 # sanitized YAML to stdout
     python export_workflow.py <definition_id> -o wf.yaml      # write to a file
-    python export_workflow.py <definition_id> --no-sanitize   # raw (may contain PII)
+    python export_workflow.py <definition_id> --no-sanitize   # raw (keeps recipients, config IDs)
 """
 
 import argparse
@@ -81,8 +85,8 @@ def main():
     )
     parser.add_argument(
         "--no-sanitize", dest="sanitize", action="store_false",
-        help="Do NOT strip PII/authoring metadata (default: sanitize). "
-             "The raw export may contain an author's email.",
+        help="Keep email recipients, config_id/config_name, and names that "
+             "sanitizing removes (default: sanitize). Review before sharing.",
     )
     parser.set_defaults(sanitize=True)
     args = parser.parse_args()

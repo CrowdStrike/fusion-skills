@@ -170,8 +170,7 @@ def test_main_list_api_error_is_reported_not_missing(monkeypatch, capsys):
 
 
 def test_main_reports_actual_deleted_count_not_request_size(monkeypatch, capsys):
-    # A 200 with empty resources means the IDs were already gone. The non-JSON
-    # output must report 0 deleted, not the request size (2).
+    # The non-JSON output reports what the API confirmed, not the request size.
     client = _client(delete_body={"resources": [], "errors": []})
     monkeypatch.setattr(dw, "get_client", lambda: client)
     monkeypatch.setenv("FUSION_SKILLS_SUPPRESS_CONFIRM", "1")
@@ -179,7 +178,43 @@ def test_main_reports_actual_deleted_count_not_request_size(monkeypatch, capsys)
     dw.main()
     out = capsys.readouterr().out
     assert "Deleted 0 workflow definition(s)." in out
-    assert "2 requested ID(s) not found" in out
+    assert "confirmed 0 of 2" in out
+
+
+def test_delete_definitions_failure_reports_nothing_deleted(monkeypatch):
+    """The API echoes every requested ID in resources even when it deleted none."""
+    client = MagicMock()
+    client.delete_definitions.return_value = {
+        "status_code": 404,
+        "body": {"resources": ["id-live", "id-stale"],
+                 "errors": [{"message": "definition with id id-stale not found"}]},
+    }
+    monkeypatch.setattr(dw, "get_client", lambda: client)
+    ok, msg, deleted = dw.delete_definitions(["id-live", "id-stale"])
+    assert ok is False
+    assert deleted == []
+    assert "not found" in msg
+
+
+def test_main_stale_id_in_batch_retries_each_and_reports_which_went(monkeypatch, capsys):
+    """One stale ID fails the whole batch, so the script retries per ID."""
+    def delete(ids):
+        if ids == ["id-stale"] or len(ids) > 1:
+            return {"status_code": 404, "body": {
+                "resources": ids, "errors": [{"message": "definition with id id-stale not found"}]}}
+        return {"status_code": 200, "body": {"resources": ids, "errors": []}}
+    client = MagicMock()
+    client.delete_definitions.side_effect = lambda ids: delete(ids)
+    monkeypatch.setattr(dw, "get_client", lambda: client)
+    monkeypatch.setattr("sys.argv", ["delete_workflow.py", "--id", "id-live", "--id", "id-stale",
+                                     "--json", "--yes"])
+    with pytest.raises(SystemExit) as exc:
+        dw.main()
+    assert exc.value.code == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["deleted"] == ["id-live"]
+    assert [f["id"] for f in out["failed"]] == ["id-stale"]
+    assert out["success"] is False
 
 
 def test_main_errors_without_selector(monkeypatch):

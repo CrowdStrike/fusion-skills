@@ -181,7 +181,7 @@ class TestImportSingleFile:
         # --replace exports each definition before deleting it; never hit the API.
         monkeypatch.setattr(
             import_workflows, "export_definition",
-            lambda wf_id: f"name: My Workflow\n# backup of {wf_id}\n",
+            lambda wf_id, sanitize=True: f"name: My Workflow\n# backup of {wf_id}\n",
         )
 
     def test_missing_file_with_skip_validate_fails_without_raising(self, tmp_path, monkeypatch):
@@ -294,6 +294,37 @@ class TestImportSingleFile:
         assert wf_id == "new_id"
         assert mock_client.delete_definitions.call_args.kwargs["ids"] == ["old_id"]
 
+    def test_replace_refuses_enabled_definition(self, tmp_path, monkeypatch, capsys):
+        """An enabled definition may be someone's production workflow."""
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: My Workflow\n")
+        existing = {"my workflow": [{"id": "old_id", "name": "My Workflow", "enabled": True}]}
+        monkeypatch.setattr(import_workflows, "get_client",
+                            lambda: (_ for _ in ()).throw(AssertionError("must not delete or import")))
+        _, status, wf_id = import_workflows._import_single_file(
+            str(f), existing, skip_validate=True, replace=True
+        )
+        assert status == "DUPLICATE" and wf_id is None
+        assert "--force-enabled" in capsys.readouterr().out
+
+    def test_replace_force_enabled_replaces_with_raw_backup(self, tmp_path, monkeypatch):
+        """--force-enabled replaces it, and the backup keeps recipients and config IDs."""
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: My Workflow\n")
+        existing = {"my workflow": [{"id": "old_id", "name": "My Workflow", "enabled": True}]}
+        sanitize_args = []
+        monkeypatch.setattr(import_workflows, "export_definition",
+                            lambda wf_id, sanitize=True: sanitize_args.append(sanitize) or "name: x\n")
+        mock_client = MagicMock()
+        mock_client.delete_definitions.return_value = {"body": {"resources": ["old_id"], "errors": []}}
+        mock_client.import_definition.return_value = {"body": {"resources": [{"id": "new_id"}], "errors": []}}
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        _, status, wf_id = import_workflows._import_single_file(
+            str(f), existing, skip_validate=True, replace=True, force_enabled=True
+        )
+        assert status == "IMPORTED" and wf_id == "new_id"
+        assert sanitize_args == [False]
+
     def test_replace_restores_old_definition_when_import_fails(self, tmp_path, monkeypatch, capsys):
         """If the import fails after the delete, re-import the exported backup so
         the previous version can be recovered."""
@@ -346,7 +377,7 @@ class TestImportSingleFile:
         f.write_text("name: My Workflow\n")
         existing = {"my workflow": [{"id": "old_id", "name": "My Workflow"}]}
 
-        def failing_export(_wf_id):
+        def failing_export(_wf_id, sanitize=True):
             raise RuntimeError("Export failed (status 403)")
 
         monkeypatch.setattr(import_workflows, "export_definition", failing_export)
@@ -410,7 +441,7 @@ class TestImportSingleFile:
         next_file.write_text("name: My Workflow\n")
         exported = []
         monkeypatch.setattr(import_workflows, "export_definition",
-                            lambda wf_id: exported.append(wf_id) or "name: My Workflow\n")
+                            lambda wf_id, sanitize=True: exported.append(wf_id) or "name: My Workflow\n")
         mock_client.delete_definitions.side_effect = None
         mock_client.delete_definitions.return_value = {"body": {"resources": [], "errors": []}}
         import_workflows._import_single_file(str(next_file), existing, skip_validate=True, replace=True)
@@ -678,6 +709,14 @@ class TestMain:
         err = capsys.readouterr().err
         assert "network down" in err
         assert "--skip-duplicate-check" in err
+
+    def test_force_enabled_without_replace_is_rejected(self, tmp_path, monkeypatch):
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: X\n")
+        monkeypatch.setattr("sys.argv", ["import_workflows.py", "--force-enabled", str(f)])
+        with pytest.raises(SystemExit) as exc:
+            import_workflows.main()
+        assert exc.value.code == 2
 
     def test_replace_with_skip_duplicate_check_is_rejected(self, tmp_path, monkeypatch):
         """--replace can't find what to replace without the duplicate check."""

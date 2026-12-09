@@ -11,6 +11,7 @@ Usage:
     python import_workflows.py --skip-validate workflow.yaml         # Skip validation
     python import_workflows.py --skip-duplicate-check workflow.yaml  # Skip duplicate check
     python import_workflows.py --replace workflow.yaml               # Iterate: delete same-name def, then re-import
+    python import_workflows.py --replace --force-enabled wf.yaml     # Also replace an enabled (running) definition
     python import_workflows.py *.yaml                                # Multiple files
     python import_workflows.py ./workflows/                          # Every YAML in a directory
 """
@@ -182,7 +183,26 @@ def import_file(file_path):
         return False, str(exc), None
 
 
-def _import_single_file(fp, existing_names, skip_validate, replace=False):
+def _refuse_enabled(wf_name, exact):
+    """Explain and return True when --replace would delete an enabled definition.
+
+    An enabled definition may be someone's production workflow, and the
+    replacement is imported disabled, so replacing it stops the workflow.
+    """
+    enabled = [d for d in exact if d.get("enabled")]
+    for d in enabled:
+        print(f"    NOT REPLACING: '{wf_name}' (ID: {d.get('id', '?')}) is enabled, "
+              "so it may be running in production.")
+    if enabled:
+        print("    --replace would delete it, and the replacement is imported disabled, "
+              "so the workflow stops running until someone releases it again. Confirm "
+              "with the user that this definition is theirs to replace, then re-run "
+              "with --replace --force-enabled.")
+    return bool(enabled)
+
+
+def _import_single_file(fp, existing_names, skip_validate, replace=False,
+                        force_enabled=False):
     """Import a single file with optional duplicate check and validation.
     Returns (basename, status, wf_id)."""
     basename = os.path.basename(fp)
@@ -202,6 +222,8 @@ def _import_single_file(fp, existing_names, skip_validate, replace=False):
     if wf_name:
         dups = check_duplicate(wf_name, existing_names)
         exact = [d for d in dups if d.get("name") == wf_name]
+        if replace and not force_enabled and _refuse_enabled(wf_name, exact):
+            return basename, "DUPLICATE", None
         if dups and replace and len(exact) == len(dups):
             # Iterate in place (YAML-only): delete every existing definition with
             # exactly this name, then re-import the corrected YAML below. Yields
@@ -291,11 +313,16 @@ def _restore_backups(wf_name, backups, existing_names):
 
 def _backup_definitions(defs):
     """Export each definition --replace is about to delete. Returns the YAML
-    exports, or None (after printing why) if any export fails."""
+    exports, or None (after printing why) if any export fails.
+
+    The backup is a raw export (sanitize=False). A sanitized export drops
+    config_id and config_name, switches authentication_option to CreateNew, and
+    empties email to: lists (verified live), so a restore from it would come
+    back without its credentials or recipients."""
     backups = []
     for d in defs:
         try:
-            backups.append(export_definition(d.get("id", "?")))
+            backups.append(export_definition(d.get("id", "?"), sanitize=False))
         except (ConnectionError, RuntimeError, OSError) as exc:
             print(f"    REPLACE FAILED: could not back up existing definition "
                   f"(ID: {d.get('id', '?')}) before deleting it: {exc}")
@@ -309,7 +336,9 @@ def _backup_definitions(defs):
 def _restore_backup(backup_yaml, old_id):
     """Re-import an exported definition that --replace deleted. The restored
     copy gets a new ID and is not enabled. If the restore fails too, keep the
-    export on disk. Return the new ID, or None if restoration failed."""
+    export on disk (it is a raw export, so it can hold recipients and
+    credential config names; delete it once recovered). Return the new ID, or
+    None if restoration failed."""
     with tempfile.NamedTemporaryFile(
         "w", suffix=".yaml", prefix="fusion-replace-backup-", delete=False, encoding="utf-8"
     ) as fh:
@@ -366,10 +395,18 @@ def main():
     parser.add_argument(
         "--replace", action="store_true",
         help="If a workflow with the same name exists, delete it then re-import "
-             "(iterate in place). Assigns a new definition ID each time.",
+             "(iterate in place). Assigns a new definition ID each time. Refuses "
+             "an enabled definition unless --force-enabled is also passed.",
+    )
+    parser.add_argument(
+        "--force-enabled", action="store_true",
+        help="With --replace, also replace an enabled definition. The replacement "
+             "is imported disabled, so release it to resume runs.",
     )
     args = parser.parse_args()
 
+    if args.force_enabled and not args.replace:
+        parser.error("--force-enabled only applies with --replace")
     if args.replace and args.skip_duplicate_check:
         parser.error("--replace needs the duplicate check to find the definition "
                      "to replace; drop --skip-duplicate-check")
@@ -405,7 +442,11 @@ def main():
                       "--skip-duplicate-check to import without the check.", file=sys.stderr)
                 sys.exit(1)
 
-        results = [_import_single_file(fp, existing_names, args.skip_validate, args.replace) for fp in files]
+        results = [
+            _import_single_file(fp, existing_names, args.skip_validate, args.replace,
+                                args.force_enabled)
+            for fp in files
+        ]
         exit_code = _print_summary(results)
     if args.json:
         print(json.dumps([
