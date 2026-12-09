@@ -100,11 +100,13 @@ DEFAULT_BASE_URL = "https://api.crowdstrike.com"
 
 # Minimum supported FalconPy version. delete_definitions /
 # WorkflowDefinitionsDelete (used by workflow cleanup) only exists in FalconPy
-# >= 1.6.3. On a stale install the scripts otherwise fail late with a cryptic
-# AttributeError; the version guard below turns that into an early, clear error.
+# >= 1.6.3, and export_definition only accepts `version` (which --replace uses
+# to find an unpublished draft) from 1.6.5. Older releases drop an unknown
+# keyword silently, so the draft check would always pass there. The version
+# guard below turns a stale install into an early, clear error.
 # The dependency itself stays unpinned per CrowdStrike guidance — this is a
 # runtime floor, not a requirements pin.
-MIN_FALCONPY = (1, 6, 3)
+MIN_FALCONPY = (1, 6, 5)
 
 # TOML credentials file written by the setup skill.
 TOML_CREDENTIALS_PATH = os.path.expanduser(
@@ -357,7 +359,7 @@ def _resolve_credentials():
 def _falconpy_version(falconpy):
     """Return the installed FalconPy version as a (major, minor, patch) tuple.
 
-    Reads `falconpy.version()` (a string like "1.6.3"), falling back to the
+    Reads `falconpy.version()` (a string like "1.6.5"), falling back to the
     `__version__` attribute. Parses defensively: only the leading numeric
     dotted components are used, and anything unparseable yields (0, 0, 0) so the
     guard fails closed (treats an unknown version as too old).

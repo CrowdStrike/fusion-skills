@@ -518,8 +518,8 @@ class TestFalconPyVersionGuard:
         return mod
 
     def test_version_parses_from_version_fn(self):
-        fake = self._fake_falconpy("1.6.3")
-        assert auth._falconpy_version(fake) == (1, 6, 3)
+        fake = self._fake_falconpy("1.6.5")
+        assert auth._falconpy_version(fake) == (1, 6, 5)
 
     def test_version_falls_back_to_dunder(self):
         mod = types.ModuleType("falconpy")
@@ -533,19 +533,19 @@ class TestFalconPyVersionGuard:
         assert auth._falconpy_version(mod) == (0, 0, 0)
 
     def test_below_floor_raises_with_clear_message(self, fake_credentials, monkeypatch):
-        fake = self._fake_falconpy("1.6.1")
+        fake = self._fake_falconpy("1.6.4")
         monkeypatch.setitem(sys.modules, "falconpy", fake)
         with pytest.raises(RuntimeError) as excinfo:
             auth.get_client()
         msg = str(excinfo.value)
-        assert "1.6.3" in msg          # the required floor
-        assert "1.6.1" in msg          # the version found
+        assert "1.6.5" in msg          # the required floor
+        assert "1.6.4" in msg          # the version found
         assert "pip install -U crowdstrike-falconpy" in msg
         # A too-old SDK must not construct a client.
         assert fake.Workflows.call_count == 0
 
     def test_adequate_version_passes(self, fake_credentials, monkeypatch):
-        fake = self._fake_falconpy("1.6.3")
+        fake = self._fake_falconpy("1.6.5")
         monkeypatch.setitem(sys.modules, "falconpy", fake)
         client = auth.get_client()
         assert client is fake.Workflows.return_value
@@ -557,14 +557,14 @@ class TestFalconPyVersionGuard:
         assert auth.get_client() is fake.Workflows.return_value
 
     def test_ngsiem_below_floor_raises(self, fake_credentials, monkeypatch):
-        fake = self._fake_falconpy("1.6.1")
+        fake = self._fake_falconpy("1.6.4")
         monkeypatch.setitem(sys.modules, "falconpy", fake)
         with pytest.raises(RuntimeError):
             auth.get_ngsiem_client()
         assert fake.NGSIEM.call_count == 0
 
     def test_ngsiem_adequate_version_passes(self, fake_credentials, monkeypatch):
-        fake = self._fake_falconpy("1.6.3")
+        fake = self._fake_falconpy("1.6.5")
         monkeypatch.setitem(sys.modules, "falconpy", fake)
         assert auth.get_ngsiem_client() is fake.NGSIEM.return_value
 
