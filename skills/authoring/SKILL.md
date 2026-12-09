@@ -285,7 +285,7 @@ the task actually calls for them:
 | Decide Event Query vs a source-of-truth API (alerts, cases, current state) | `references/event-query-vs-api.md` |
 | Summarize/classify with Charlotte AI LLM — compound ID, `~0`, decode output | `references/charlotte-ai-action.md` |
 | Deduplicate or rate-limit a workflow — scopes, keys | `references/deduplicate-ratelimit.md` |
-| Operational guidance, limits, gotchas before production | `references/best-practices.md` |
+| Failure paths for response actions, readable email bodies, limits, gotchas | `references/best-practices.md` |
 
 **Advanced (rarely needed):**
 

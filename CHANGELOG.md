@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Failure paths and readable notifications** — `best-practices.md` says to give every response action a failure branch (`continue_on_error` plus a success-field check for Store plugin actions, a `response_status_code` check for HTTP Actions) and to report success only on the branch where the action succeeded. It also says to build email and chat bodies from the fields a reader needs, one item per line with `.transformList()` and `.join()`, instead of pasting a raw results array.
 - **Blocking an IP across vendors uses the Comprehensive Block IP playbook** — the detection enrichment use case points multi-vendor blocking at the Content Library playbook, which runs in dry-run mode until you turn prevention on, and checks each IP's own verdict and an allowlist, with a person's approval, before blocking.
 
 ### Fixed

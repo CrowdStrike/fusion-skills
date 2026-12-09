@@ -44,6 +44,23 @@ what the detection actually carries.
 Always create a `WorkflowCustomVariable` with enough fields to report success/failure
 per item. Include the input value (e.g., `device_id`) so callers can correlate results.
 
+### Give every response action a failure path
+When an action changes something (contains a host, revokes sessions, disables an account, runs an RTR command), decide what happens when it fails, and make the workflow say so. Without a failure path, a failed revocation leaves that user's tracking variable half-filled, and a notification after containment can claim a host was contained when it wasn't.
+
+- **Store plugin actions** (Okta, Slack, ServiceNow): an API error fails the action and skips every node after it. Set `continue_on_error: true`, then branch on whether a success field is present. `yaml-schema.md` ("Third-party / plugin actions") shows this for Okta Get User: `data[?'OktaGetUser.body.id'].orValue('') != ''`.
+- **HTTP Actions**: a 4xx or 5xx response completes the action normally, so branch on `response_status_code == 200` before reading body fields. See `http-actions.md`.
+
+Send the failed branch somewhere a person will see it: record the item as failed in `WorkflowCustomVariable`, or send a notification that names the failure. Only report success on the branch where the action succeeded.
+
+### Write notification bodies for a person
+An email or chat message is read by an analyst, not a parser. Pasting a whole results array or object (`${data['Query.results']}`) sends unformatted JSON. Pick the fields the reader needs and put each item on its own line. `.transformList()` (see `cel-expressions.md`) builds the lines in one expression, and `.join('\\n')` puts them on separate lines:
+
+```yaml
+msg: "Indicators of concern:\n${data['Explore.results'].transformList(i, e, '- ' + e.indicator + ' (risk: ' + e.risk + ')').join('\\n')}"
+```
+
+The shipped `examples/threat-intel/domain-enrichment-pulsedive.yaml` builds its comment this way. Use the field names your data actually has, and for an Event Query, cap long lists in the query itself (`| head(20)`) rather than mailing every row.
+
 ---
 
 ## Action selection
