@@ -52,7 +52,19 @@ When an action changes something (contains a host, revokes sessions, disables an
 
 Send the failed branch somewhere a person will see it: record the item as failed in `WorkflowCustomVariable`, or send a notification that names the failure. Only report success on the branch where the action succeeded.
 
-**`continue_on_error` alone is not a success check.** It lets the next node run whether or not the action worked, so a Slack message placed right after it says "host contained" even when containment failed. Put a condition between the action and anything that reports success, and gate it on a field that is present only when the action worked, such as a returned ID or `response_status_code == 200`. The absence of an error field is not enough: an action can fail without one. The activities catalog doesn't list an action's output fields, so don't guess them. Read a real run's output with the execution skill's `get_execution_results.py --execution-id <id> --json`, and if you haven't run the action yet, tell the user which field the check assumes so they can confirm it.
+**`continue_on_error` alone is not a success check.** It lets the next node run whether or not the action worked, so a Slack message placed right after it says "host contained" even when containment failed. Put a condition between the action and anything that reports success, and branch on the run's error list, filtered to that action's node ID:
+
+```yaml
+conditions:
+    contain_failed:
+        next:
+            - NotifyContainFailed
+        cel_expression: data['Workflow.Execution.Errors'] != null && data['Workflow.Execution.Errors'].exists(e, e.SourceNodeID == 'ContainDevice')
+        else:
+            - NotifyContained
+```
+
+Each entry in `Workflow.Execution.Errors` names the node that failed (`SourceNodeID`), with its `ErrorCode` and `Message`. The list covers the whole run, so a bare `size() > 0` check reports a failure whenever any earlier action failed, even when this one worked. Keep the `!= null` guard, as the shipped `ip-address-enrichment-abuseipdb.yaml` does. Don't gate on an output field either: a successful Contain device or Okta Revoke Sessions returns no output at all. Don't use the run's final status: a run whose response action failed can still end `Completed`.
 
 ### Write notification bodies for a person
 An email or chat message is read by an analyst, not a parser. Pasting a whole results array or object (`${data['Query.results']}`) sends unformatted JSON. Pick the fields the reader needs and put each item on its own line. `.transformList()` (see `cel-expressions.md`) builds the lines in one expression, and `.join('\\n')` puts them on separate lines:
