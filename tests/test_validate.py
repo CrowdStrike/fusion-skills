@@ -3280,6 +3280,33 @@ actions:
         issues = validate.structural_check(str(f))
         assert any("pinned" in i and "Trigger.Category.*" in i for i in issues)
 
+    @pytest.mark.parametrize("auth,flagged", [(None, True), ("UseExisting", False), ("CreateNew", False)])
+    def test_crowdstrike_http_request_needs_authentication(self, tmp_path, auth, flagged):
+        """Without UseExisting/CreateNew it releases, then every run fails (confirmed live)."""
+        auth_line = f"      authentication_option: {auth}\n" if auth else ""
+        f = tmp_path / "cs_http.yaml"
+        f.write_text(f"""\
+# Header
+name: Test
+trigger:
+  type: On demand
+  next:
+    - GetAlerts
+actions:
+  GetAlerts:
+    id: ad9b77de3da84531b79740e5b4076571
+    name: CrowdStrike HTTP Request
+    class: Inline.HTTPRequest
+    version_constraint: ~1
+    properties:
+{auth_line}      http_transaction:
+        request_http_method: GET
+        request_content_type: JSON
+        request_url: https://api.us-2.crowdstrike.com/alerts/queries/alerts/v2
+""")
+        issues = validate.structural_check(str(f))
+        assert any("authentication_option" in i for i in issues) is flagged
+
     def test_namespace_named_in_a_comment_is_ignored(self, tmp_path):
         """trigger_search.py's Signal example explains the unpinned namespace in
         a comment; that must not count as a reference."""

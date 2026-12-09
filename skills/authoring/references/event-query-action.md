@@ -7,9 +7,9 @@
 > alert/detection contents depend on the customer's ingestion connectors — a tenant
 > with no connectors returns audit-log events, not alerts, so the query silently
 > returns nothing. **Default to a CrowdStrike HTTP Request** to
-> `/alerts/queries/alerts/v2` (tenant-authenticated, no app; FQL
+> `/alerts/queries/alerts/v2` (no app, but it needs a console credential; FQL
 > `severity_name:'High'+created_timestamp:>'now-24h'`). Only reach for a Foundry-app
-> FalconPy `Alerts`/`Detects` function (route to `foundry-skills`) when the workflow
+> FalconPy `Alerts` function (route to `foundry-skills`) when the workflow
 > must be distributed/certified. See `event-query-vs-api.md`. Event Query is correct
 > ONLY for data that genuinely lives in NG-SIEM (ingested logs, custom parsers) or
 > for **enriching a detection the workflow already holds** (it was triggered on the
@@ -104,16 +104,13 @@ query_ngsiem_logs:
   response payload) are real too, and large results can fail the workflow; the
   action's **Only return results as files** option helps there, at the cost of
   the per-row result fields.
-- **Read results directly — do NOT route them through an inline Python
-  extractor.** It is tempting to add an `Inline.Python` step that JSON-parses the
-  query results and re-emits indicators, then read them back with
-  `${cs.json.decode(data['<Python>.output_stdout']).field}`. **That form does not
-  resolve at release** ("invalid or missing variable definitions") and the Python
-  hop is unnecessary. Reference the query fields straight from
-  `${data['<ActionLabel>.results'][0].FieldName}` — this is the pattern that
-  releases cleanly (confirmed live: a workflow reading `results[0]` directly
-  released; the same workflow rebuilt with a Python extractor failed release
-  four times).
+- **Read results directly; skip the inline Python extractor.** It is tempting to
+  add an `Inline.Python` step that JSON-parses the query results and re-emits
+  indicators. The hop is unnecessary: reference the query fields straight from
+  `${data['<ActionLabel>.results'][0].FieldName}`, which releases cleanly. (Reading
+  a Python script's JSON output with `${cs.json.decode(data['<Python>.output_stdout']).field}`
+  does work, released and run live, as `inline-python-action.md` shows. It's just an
+  extra step here.)
 - **`version_constraint: ~1`.**
 
 ## Binding a trigger value into a query argument (two parts, both required)

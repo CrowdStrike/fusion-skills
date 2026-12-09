@@ -22,7 +22,9 @@ summarize:
         user_prompt: "Summarize these enrichment results:\n${data['enrich.completion']}"
         model_name: "Claude Latest"
         temperature: 0.1
-        # json_schema: '{...}'   # optional — forces structured JSON output
+        # json_schema: '{...}'   # optional, forces structured JSON output
+        # stop_words: [...]      # optional; don't combine with json_schema
+        # data_to_include: [...] # optional, extra workflow data appended to the prompt
     next:
         - use_summary
 ```
@@ -30,19 +32,28 @@ summarize:
 - **Action ID:** `bdfecafafdb44919a458fcf51d6b93a7_98dec86072334d24b37dd798098cfd63`
   — a **compound** plugin ID (`<plugin-prefix>_<action>`). The first half is the
   shared Charlotte AI plugin prefix; the second identifies LLM Completion.
-- **`version_constraint: ~0`.** This action's `semantic_version` is `0.0.100`,
+- **`version_constraint: ~0`.** This action's `semantic_version` is `0.0.104`,
   and the constraint is the tilde range for its major component — major 0 gives
   `~0`, not `~1`. Do not assume a sophisticated action means `~1`; the rule is
   `~<major of semantic_version>`, defaulting to `~0` when there is none. Charlotte
   AI is the textbook `~0` case.
-  - **A published AgentWorks agent action is different — it is `~1`, not `~0`.**
-    That is a separate, CID-specific action (its input is `input`, its output is
-    `response`), versioned at `version: 1`, so `~0` fails the deploy with
-    `(2018) Action was not found, please select a new action.` Do not carry this
-    LLM Completion action's `~0` over to an agent action. See
+  - **A published AgentWorks agent action is a different action.** It's
+    CID-specific, with its own input and output schema and its own
+    `semantic_version` (many are 1.x, some 2.x to 4.x). Read both with
+    `action_search.py --details` and pin `~<major>`; don't carry this LLM
+    Completion action's `~0` over. A wrong pin passes import and fails release
+    with "Action was not found, please select a new action." See
     `use-cases/charlotte-agent-invocation.md`.
 - **No `class:` field.** Vendor/plugin actions are referenced by `id:` only
   (contrast the `Inline.*` actions, which set `class:`).
+- **Inputs.** `user_prompt` and `model_name` are required. `model_name` takes only
+  the values `action_search.py --details` lists (e.g. `Claude Latest`). Optional:
+  `temperature` (default 0.1), `json_schema`, `stop_words`, and `data_to_include`.
+  The docs say not to use a stop sequence together with a JSON schema.
+- **Credits.** Each run of this action uses a Charlotte AI credit, and the actions
+  appear only with a Charlotte AI subscription
+  ([docs](https://docs.crowdstrike.com/access?ft:originId=p7d19355)). Credits reset
+  monthly ([docs](https://docs.crowdstrike.com/access?ft:originId=dab0e12b)).
 - **Inputs (`properties`):** `user_prompt` (the prompt; supports `${data[...]}`
   interpolation), `model_name` (e.g. `"Claude Latest"`), `temperature`
   (e.g. `0.1`), and optional `json_schema` (forces structured JSON output).
