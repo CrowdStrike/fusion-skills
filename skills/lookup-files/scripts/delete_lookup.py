@@ -23,7 +23,9 @@ from auth import get_ngsiem_client  # pylint: disable=wrong-import-position
 # Fix Windows console encoding
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-DOMAIN_CHOICES = ["all", "falcon", "third-party", "dashboards", "parsers-repository"]
+# The delete endpoint rejects "dashboards" ("operation not supported on
+# requested view or repository"), so it isn't offered here.
+DOMAIN_CHOICES = ["all", "falcon", "third-party", "parsers-repository"]
 
 
 def delete_lookup(filename, search_domain="all"):
@@ -58,8 +60,9 @@ def main():
     )
     parser.add_argument(
         "--domain", "-d", choices=DOMAIN_CHOICES, default="all",
-        help="Search domain to delete from (default: all, which finds files in "
-             "the global namespace where create_lookup.py uploads them)"
+        help="Repository to delete from (default: all, where create_lookup.py "
+             "uploads unless given --domain). A file in another repository is "
+             "found only by naming that repository"
     )
     parser.add_argument(
         "--confirm", action="store_true",
