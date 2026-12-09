@@ -9,6 +9,7 @@ import pytest
 from unittest.mock import MagicMock
 
 import trigger_search
+import validate
 
 
 class TestTriggerCatalog:
@@ -29,6 +30,34 @@ class TestTriggerCatalog:
         for name, info in trigger_search.TRIGGER_CATALOG.items():
             assert "yaml_example" in info, f"{name} missing yaml_example"
             assert "trigger:" in info["yaml_example"]
+
+    @pytest.mark.parametrize(
+        "trigger_type", list(trigger_search.TRIGGER_CATALOG)
+    )
+    def test_yaml_example_passes_structural_validation(self, tmp_path, trigger_type):
+        # Authors copy these examples into real workflows, so each one must pass
+        # the same validator the authoring skill runs before import.
+        example = trigger_search.TRIGGER_CATALOG[trigger_type]["yaml_example"]
+        workflow = (
+            "# Built from the trigger_search.py example\n"
+            "name: Trigger example\n"
+            + example.replace("FirstActionName", "Notify")
+            + "\nactions:\n"
+            "    Notify:\n"
+            "        id: 07413ef9ba7c47bf5a242799f59902cc\n"
+            "        name: Send email\n"
+            "        properties:\n"
+            "            to:\n"
+            "                - soc@crowdstrike.com\n"
+            "            subject: Trigger example\n"
+            "            msg: Trigger example\n"
+            "            msg_type: text\n"
+            "        version_constraint: ~1\n"
+        )
+        f = tmp_path / "example.yaml"
+        f.write_text(workflow)
+        errors = [i for i in validate.structural_check(str(f)) if i.startswith("ERROR")]
+        assert errors == []
 
 
 class TestSearchEventTriggers:

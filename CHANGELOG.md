@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **`trigger_search.py --type Scheduled` shows a schedule that releases** — its example used `cron:` and `timezone:`, which import but fail at release, and it left out `event: Schedule`, so import failed too. It now matches `trigger-types.md`: `event: Schedule` plus a `schedule:` block with `time_cycle` and `tz`.
 - **Action search no longer returns another CID's actions** — after you switch profiles or CIDs, `action_search.py` fetches the new CID's catalog instead of reusing the previous one's cache.
 - **Verification uses temporary resources** — `verify_lookup.py` uses an isolated lookup name and `verify-workflows.sh` imports a temporary workflow definition. Actions in an executed workflow can still affect live resources.
 - **`verify-workflows.sh` is safer to run** — its skip flags skip every step they describe, a failed lookup check fails the run, and it no longer asks for your VirusTotal API key. It attaches the existing `VirusTotal` credential only with `--use-virustotal`, and only to a workflow whose single HTTP request is a GET to the VirusTotal API. Without it, credentialed workflows are skipped.
