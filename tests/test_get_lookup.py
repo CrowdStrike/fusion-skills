@@ -46,7 +46,7 @@ class TestGetLookup:
         })()
         monkeypatch.setattr(get_lookup, "get_ngsiem_client", lambda: mock_client)
         result = get_lookup.get_lookup("test.csv")
-        assert "a,b" in result
+        assert result == "a,b\n1,2\n"
 
 
 class TestMain:

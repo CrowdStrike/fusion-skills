@@ -17,11 +17,12 @@ Usage:
 
 import argparse
 import glob
+import json
 import sys
 import os
 import tempfile
+from contextlib import nullcontext, redirect_stdout
 
-import yaml
 
 # Add the shared common/scripts directory (two levels up) to sys.path so the
 # auth module resolves no matter where this script is launched from.
@@ -34,6 +35,7 @@ sys.path.insert(
 )
 import _bootstrap  # pylint: disable=wrong-import-position
 _bootstrap.ensure_deps(__file__)  # re-exec via managed venv if deps are missing
+import yaml  # pylint: disable=wrong-import-position
 from auth import get_client  # pylint: disable=wrong-import-position
 
 # The validator lives in the sibling authoring skill. Add its scripts directory
@@ -196,7 +198,7 @@ def _import_single_file(fp, existing_names, skip_validate, replace=False):
             return basename, "VALIDATION FAILED", None
 
     wf_name = extract_name_from_yaml(fp) if existing_names is not None else None
-    backups = []
+    backups = []  # (old_id, export) for each definition --replace deleted
     if wf_name:
         dups = check_duplicate(wf_name, existing_names)
         exact = [d for d in dups if d.get("name") == wf_name]
@@ -206,17 +208,9 @@ def _import_single_file(fp, existing_names, skip_validate, replace=False):
             # ONE definition per name instead of a renamed copy per retry.
             # Export each one first: validation can pass and the import still
             # fail server-side, and the backup is how we put the old one back.
-            backups = _backup_definitions(exact)
+            backups = _delete_for_replace(wf_name, exact, existing_names)
             if backups is None:
                 return basename, "REPLACE FAILED", None
-            for d in exact:
-                dup_id = d.get("id", "?")
-                print(f"    REPLACE: deleting existing '{wf_name}' (ID: {dup_id})")
-                ok, msg = delete_definition_by_id(dup_id)
-                if not ok:
-                    print(f"    REPLACE FAILED: could not delete existing definition: {msg}")
-                    return basename, "REPLACE FAILED", None
-            existing_names.pop(wf_name.lower(), None)
         elif dups:
             for d in dups:
                 print(f"    DUPLICATE: '{d.get('name', '?')}' already exists (ID: {d.get('id', '?')})")
@@ -234,24 +228,65 @@ def _import_single_file(fp, existing_names, skip_validate, replace=False):
     ok, msg, wf_id = import_file(fp)
     if ok:
         print(f"    Imported — ID: {wf_id}")
+        if backups:
+            replaced = ", ".join(old_id for old_id, _ in backups)
+            print(f"    This new definition replaces {replaced}. It is not enabled; "
+                  "release it with release_workflow.py before it can run, and "
+                  "update anything that referenced the old ID.")
         if wf_name and existing_names is not None:
             # Later files in the same batch must see this name as taken.
             existing_names.setdefault(wf_name.lower(), []).append({"id": wf_id, "name": wf_name})
         return basename, "IMPORTED", wf_id
-    _report_import_failure(msg, backups)
+    _report_import_failure(msg)
+    if backups:
+        _restore_backups(wf_name, backups, existing_names)
     return basename, "IMPORT FAILED", None
 
 
-def _report_import_failure(msg, backups):
-    """Explain a failed import and restore anything --replace deleted."""
+def _delete_for_replace(wf_name, exact, existing_names):
+    """Back up, then delete, every definition --replace is replacing.
+
+    Returns [(old_id, export), ...] for the deleted definitions, or None if the
+    replace can't go ahead. On a partial delete, attempt to restore the deleted
+    copies and keep any export whose restore fails for manual recovery.
+    """
+    exports = _backup_definitions(exact)
+    if exports is None:
+        return None
+    backups = []
+    for d, export in zip(exact, exports):
+        dup_id = d.get("id", "?")
+        print(f"    REPLACE: deleting existing '{wf_name}' (ID: {dup_id})")
+        ok, msg = delete_definition_by_id(dup_id)
+        if not ok:
+            print(f"    REPLACE FAILED: could not delete existing definition: {msg}")
+            _restore_backups(wf_name, backups, existing_names)
+            return None
+        remaining = [item for item in existing_names[wf_name.lower()] if item.get("id") != dup_id]
+        if remaining:
+            existing_names[wf_name.lower()] = remaining
+        else:
+            existing_names.pop(wf_name.lower())
+        backups.append((dup_id, export))
+    return backups
+
+
+def _report_import_failure(msg):
+    """Explain a failed import."""
     print(f"    IMPORT FAILED: {msg}")
     # A 500 is server-side and not fixable by editing the YAML or reimporting.
     # Say so explicitly so the caller stops instead of looping.
     if "500" in msg or "Internal Server Error" in msg:
         print("    This is a server-side error, not a YAML problem. Do not retry "
               "or edit the workflow — report the trace_id and stop.")
-    for backup in backups:
-        _restore_backup(backup)
+
+
+def _restore_backups(wf_name, backups, existing_names):
+    """Restore deleted definitions and index the IDs returned by the API."""
+    for old_id, backup in backups:
+        restored_id = _restore_backup(backup, old_id)
+        if restored_id:
+            existing_names.setdefault(wf_name.lower(), []).append({"id": restored_id, "name": wf_name})
 
 
 def _backup_definitions(defs):
@@ -271,9 +306,10 @@ def _backup_definitions(defs):
     return backups
 
 
-def _restore_backup(backup_yaml):
+def _restore_backup(backup_yaml, old_id):
     """Re-import an exported definition that --replace deleted. The restored
-    copy gets a new ID. If the restore fails too, keep the export on disk."""
+    copy gets a new ID and is not enabled. If the restore fails too, keep the
+    export on disk. Return the new ID, or None if restoration failed."""
     with tempfile.NamedTemporaryFile(
         "w", suffix=".yaml", prefix="fusion-replace-backup-", delete=False, encoding="utf-8"
     ) as fh:
@@ -282,13 +318,15 @@ def _restore_backup(backup_yaml):
     ok, msg, wf_id = import_file(path)
     if ok:
         os.remove(path)
-        print(f"    RESTORED previous version (new ID: {wf_id})")
-    else:
-        print(f"    RESTORE FAILED: {msg} — backup saved at {path}")
+        print(f"    RESTORED previous version (new ID: {wf_id}, was {old_id}). It is "
+              "not enabled; release it with release_workflow.py if it was running.")
+        return wf_id
+    print(f"    RESTORE FAILED: {msg} — backup saved at {path}")
+    return None
 
 
 def _print_summary(results):
-    """Print import summary and exit with appropriate code."""
+    """Print import summary and return the appropriate exit code."""
     print(f"\n{'─' * 50}")
     imported = [r for r in results if r[1] == "IMPORTED"]
     duplicates = [r for r in results if r[1] == "DUPLICATE"]
@@ -309,8 +347,7 @@ def _print_summary(results):
         for name, status, _ in failed:
             print(f"    {name}: {status}")
 
-    if failed or duplicates:
-        sys.exit(1)
+    return 1 if failed or duplicates else 0
 
 
 def main():
@@ -325,6 +362,7 @@ def main():
         help="Skip pre-import validation (NOT recommended — see warning)",
     )
     parser.add_argument("--skip-duplicate-check", action="store_true", help="Skip duplicate name check")
+    parser.add_argument("--json", action="store_true", help="Print per-file results as JSON on stdout")
     parser.add_argument(
         "--replace", action="store_true",
         help="If a workflow with the same name exists, delete it then re-import "
@@ -352,22 +390,30 @@ def main():
         print("  No definition files to import.", file=sys.stderr)
         sys.exit(1)
 
-    existing_names = None
-    if not args.skip_duplicate_check:
-        print("\n  Checking for duplicate workflow names...")
-        try:
-            all_defs = fetch_all_definitions()
-            existing_names = index_by_name(all_defs)
-            print(f"    Found {len(all_defs)} existing workflow(s)")
-        except (ConnectionError, RuntimeError, OSError) as exc:
-            # Fail closed: importing blind can create a duplicate definition.
-            print(f"    ERROR: Could not fetch existing workflows: {exc}", file=sys.stderr)
-            print("    Nothing was imported. Fix the connection and re-run, or pass "
-                  "--skip-duplicate-check to import without the check.", file=sys.stderr)
-            sys.exit(1)
+    with redirect_stdout(sys.stderr) if args.json else nullcontext():
+        existing_names = None
+        if not args.skip_duplicate_check:
+            print("\n  Checking for duplicate workflow names...")
+            try:
+                all_defs = fetch_all_definitions()
+                existing_names = index_by_name(all_defs)
+                print(f"    Found {len(all_defs)} existing workflow(s)")
+            except (ConnectionError, RuntimeError, OSError) as exc:
+                # Fail closed: importing blind can create a duplicate definition.
+                print(f"    ERROR: Could not fetch existing workflows: {exc}", file=sys.stderr)
+                print("    Nothing was imported. Fix the connection and re-run, or pass "
+                      "--skip-duplicate-check to import without the check.", file=sys.stderr)
+                sys.exit(1)
 
-    results = [_import_single_file(fp, existing_names, args.skip_validate, args.replace) for fp in files]
-    _print_summary(results)
+        results = [_import_single_file(fp, existing_names, args.skip_validate, args.replace) for fp in files]
+        exit_code = _print_summary(results)
+    if args.json:
+        print(json.dumps([
+            {"file": name, "status": status, "definition_id": wf_id}
+            for name, status, wf_id in results
+        ]))
+    if exit_code:
+        sys.exit(exit_code)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@
 #   ./run-ab-test.sh              # baseline (main) vs local skills (5 runs each)
 #   ./run-ab-test.sh 3            # 3 runs per phase
 #   ./run-ab-test.sh --ref v1.2.2 # compare local branch against a specific tag
-#   ./run-ab-test.sh --no-skill   # no plugin vs local skills (1 baseline run, timed)
+#   ./run-ab-test.sh --no-skill   # no plugin vs local skills (needs timeout/gtimeout)
 #   ./run-ab-test.sh --fresh      # force baseline re-run even if cached
 #   ./run-ab-test.sh --skip-deploy        # author + validate only (no live API)
 #   ./run-ab-test.sh --release-check      # also release each deployed workflow
@@ -77,7 +77,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
-AB_RESULTS_DIR="/tmp/fusion-skill-ab"
+# Override with FUSION_AB_RESULTS_DIR to keep results apart (test-ab-red-failure.sh does).
+AB_RESULTS_DIR="${FUSION_AB_RESULTS_DIR:-/tmp/fusion-skill-ab}"
 RED_DIR="$AB_RESULTS_DIR/red-runs"
 GREEN_DIR="$AB_RESULTS_DIR/green-runs"
 BASELINE_JSON="$AB_RESULTS_DIR/baseline.json"
@@ -161,20 +162,19 @@ if [ "$NO_SKILL" != "1" ] && [ "$FRESH" != "1" ]; then
 
   if [ -f "$BASELINE_JSON" ] && [ -f "$BASELINE_SHA_FILE" ] && [ -n "$CURRENT_BASELINE_SHA" ]; then
     CACHED_SHA=$(cat "$BASELINE_SHA_FILE")
-    # A baseline saved before test-skill.sh read tokens from the result event
-    # double-counted them, so it can't be compared with a new run.
+    # Older baselines did not count session-wide usage consistently.
     if [ "$RELEASE_CHECK" = "1" ] && ! jq -e '[.release_results[]? | select(. != null)] | length > 0' "$BASELINE_JSON" >/dev/null 2>&1; then
       echo "========================================="
       echo "  BASELINE HAS NO RELEASE CHECK"
       echo "========================================="
       echo "  --release-check needs release results for both phases. Re-running RED phase."
       echo ""
-    elif ! jq -e '.token_source == "result_event"' "$BASELINE_JSON" >/dev/null 2>&1; then
+    elif ! jq -e '.token_source == "session_usage"' "$BASELINE_JSON" >/dev/null 2>&1; then
       echo "========================================="
       echo "  OUTDATED BASELINE DETECTED"
       echo "========================================="
-      echo "  The cached baseline counted tokens per streamed message, which"
-      echo "  double-counts. Re-running RED phase."
+      echo "  The cached baseline did not use session-wide token totals."
+      echo "  Re-running RED phase."
       echo ""
     elif [ "$CACHED_SHA" = "$CURRENT_BASELINE_SHA" ]; then
       SKIP_RED=1
@@ -353,14 +353,30 @@ elif [ "$NO_SKILL" = "1" ]; then
   echo "  Running 1 baseline test with ${BASELINE_TIMEOUT}s timeout..."
   echo ""
 
-  # Run with timeout (macOS compatible: background + kill).
-  "$TEST_SKILL" --save "$BASELINE_JSON" --runs 1 --dir "$RED_DIR" --no-plugin --skip-plugin-manage "${EXTRA_TEST_FLAGS[@]+"${EXTRA_TEST_FLAGS[@]}"}" &
-  TEST_PID=$!
-  ( sleep "$BASELINE_TIMEOUT" && kill "$TEST_PID" 2>/dev/null && echo "" && echo "  Baseline timed out after ${BASELINE_TIMEOUT}s" ) &
-  TIMER_PID=$!
-  wait "$TEST_PID" 2>/dev/null || true
-  kill "$TIMER_PID" 2>/dev/null || true
-  wait "$TIMER_PID" 2>/dev/null || true
+  TIMEOUT_BIN=$(command -v timeout || command -v gtimeout || true)
+  if [ -z "$TIMEOUT_BIN" ]; then
+    echo "ERROR: --no-skill needs 'timeout' or 'gtimeout' (brew install coreutils)" >&2
+    exit 1
+  fi
+  # Use a process-group timeout so Claude can't outlive the test wrapper.
+  # This run writes the same JSON as a normal baseline, so invalidate its SHA.
+  rm -f "$BASELINE_JSON" "$BASELINE_SHA_FILE"
+  RED_RC=0
+  "$TIMEOUT_BIN" --kill-after=5s "$BASELINE_TIMEOUT" \
+    "$TEST_SKILL" --save "$BASELINE_JSON" --runs 1 --dir "$RED_DIR" --no-plugin --skip-plugin-manage "${EXTRA_TEST_FLAGS[@]+"${EXTRA_TEST_FLAGS[@]}"}" || RED_RC=$?
+  if [ "$RED_RC" -eq 124 ] || [ "$RED_RC" -eq 137 ]; then
+    echo "  Baseline timed out after ${BASELINE_TIMEOUT}s"
+  fi
+  if [ "$RED_RC" -eq 0 ] && [ ! -s "$BASELINE_JSON" ]; then
+    RED_RC=1
+  fi
+  if [ "$RED_RC" -ne 0 ]; then
+    rm -f "$BASELINE_JSON" "$BASELINE_SHA_FILE"
+    echo ""
+    echo "  RED phase failed (exit $RED_RC), so there is no baseline to compare against."
+    echo "  Skipping GREEN. Fix the failure above, or raise --timeout, and re-run."
+    exit 1
+  fi
 
 else
   echo "========================================="
@@ -368,9 +384,14 @@ else
   echo "========================================="
   echo ""
 
+  rm -f "$BASELINE_JSON" "$BASELINE_SHA_FILE"
   "$TEST_SKILL" --save "$BASELINE_JSON" --runs "$RUNS" --dir "$RED_DIR" \
     --plugin-dir "$MAIN_EXTRACT_DIR" --skip-plugin-manage "${EXTRA_TEST_FLAGS[@]+"${EXTRA_TEST_FLAGS[@]}"}"
 
+  if [ ! -s "$BASELINE_JSON" ]; then
+    echo "  RED did not produce a baseline; skipping GREEN."
+    exit 1
+  fi
   # Save baseline SHA so we can detect staleness later.
   git -C "$REPO_ROOT" rev-parse "$BASELINE_REF" > "$BASELINE_SHA_FILE"
   echo ""

@@ -187,7 +187,9 @@ definition ID; true in-place update via the PUT endpoint is not currently usable
 It exports the old definition before deleting it. If the new import then fails
 (a server-side error can follow a clean validation), it re-imports that export and
 prints `RESTORED previous version (new ID: …)`; if the restore fails too, it prints
-the path of the saved export.
+the path of the saved export. The same rollback covers a delete that fails partway
+through several same-name copies. A restored or re-imported definition has a new ID
+and is not enabled, so release it before it can run.
 
 Reaching for `python - <<EOF ... update_definition(...)` to patch the deployed
 copy is never step 2. It does not fix the source, so the next re-import
@@ -201,7 +203,7 @@ All scripts add `common/scripts` to `sys.path` and import `get_client` from the 
 | Script | Purpose | Key flags |
 |--------|---------|-----------|
 | `query_workflows.py` | List, search, and check for existing workflows | `--list`, `--search TERM`, `--check-name NAME`, `--check-yaml FILE...`, `--json` |
-| `import_workflows.py` | Validate, dedupe, and import definitions | `FILE\|DIR...` (positional), `--skip-validate`, `--skip-duplicate-check`, `--replace` |
+| `import_workflows.py` | Validate, dedupe, and import definitions | `FILE\|DIR...` (positional), `--skip-validate`, `--skip-duplicate-check`, `--replace`, `--json` |
 | `release_workflow.py` | Release (enable) a definition by ID | `--id DEF_ID` (required), `--json` |
 | `delete_workflow.py` | Delete a definition by ID or exact name | `--id DEF_ID`, `--name NAME` (repeatable), `--yes`, `--json` (requires `--yes`) |
 | `export_workflow.py` | Export a deployed definition back to YAML | `DEF_ID` (positional), `-o FILE`, `--no-sanitize` |

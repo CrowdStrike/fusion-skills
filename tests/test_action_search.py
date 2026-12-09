@@ -12,6 +12,11 @@ from unittest.mock import MagicMock
 import pytest
 
 import action_search
+import auth
+
+# The action cache is keyed to the resolved credentials, so every test needs
+# some; tests that switch credentials set their own over these.
+pytestmark = pytest.mark.usefixtures("fake_credentials")
 
 
 def _mock_client(monkeypatch, resources, total=None, status_code=200, errors=None):
@@ -224,6 +229,79 @@ class TestCache:
         assert action_search._clear_cache() is False
 
 
+class TestCacheIsScopedToCredentials:
+    """The cache belongs to the credentials that filled it, so a run with other
+    credentials (another profile or CID) must not read it."""
+
+    def _use_creds(self, monkeypatch, client_id, base_url):
+        monkeypatch.setenv("FALCON_CLIENT_ID", client_id)
+        monkeypatch.setenv("FALCON_CLIENT_SECRET", "secret")
+        monkeypatch.setenv("FALCON_BASE_URL", base_url)
+        auth.reset_client()
+
+    def test_cache_saved_by_other_client_id_is_a_miss(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        self._use_creds(monkeypatch, "client-a", "https://api.us-2.crowdstrike.com")
+        action_search._save_cache([{"id": "from-a"}])
+
+        self._use_creds(monkeypatch, "client-b", "https://api.us-2.crowdstrike.com")
+        assert action_search._load_cache() is None
+
+    def test_other_credentials_cache_says_why_it_refetches(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        self._use_creds(monkeypatch, "client-a", "https://api.us-2.crowdstrike.com")
+        action_search._save_cache([{"id": "from-a"}])
+
+        self._use_creds(monkeypatch, "client-b", "https://api.us-2.crowdstrike.com")
+        assert action_search._load_cache(progress=True) is None
+        captured = capsys.readouterr()
+        assert "belongs to other credentials" in captured.err
+        assert captured.out == ""  # stdout stays clean for --json
+
+    def test_cache_saved_for_other_cloud_is_a_miss(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        self._use_creds(monkeypatch, "client-a", "https://api.us-2.crowdstrike.com")
+        action_search._save_cache([{"id": "from-us2"}])
+
+        self._use_creds(monkeypatch, "client-a", "https://api.eu-1.crowdstrike.com")
+        assert action_search._load_cache() is None
+
+    def test_cache_saved_by_same_credentials_is_a_hit(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        self._use_creds(monkeypatch, "client-a", "https://api.us-2.crowdstrike.com")
+        action_search._save_cache([{"id": "from-a"}])
+
+        auth.reset_client()
+        assert action_search._load_cache() == [{"id": "from-a"}]
+
+    def test_cache_without_owner_is_a_miss(self, tmp_path, monkeypatch):
+        # A cache written before caches recorded their credentials can't be
+        # attributed to anyone, so it is refetched rather than trusted.
+        cache_file = str(tmp_path / ".c.json")
+        monkeypatch.setattr(action_search, "_CACHE_FILE", cache_file)
+        self._use_creds(monkeypatch, "client-a", "https://api.us-2.crowdstrike.com")
+        with open(cache_file, "w", encoding="utf-8") as f:
+            json.dump({"ts": time.time(), "resources": [{"id": "legacy"}]}, f)
+        assert action_search._load_cache() is None
+
+    def test_cache_file_does_not_store_the_client_id(self, tmp_path, monkeypatch):
+        cache_file = str(tmp_path / ".c.json")
+        monkeypatch.setattr(action_search, "_CACHE_FILE", cache_file)
+        self._use_creds(monkeypatch, "client-a-secretish-id", "https://api.us-2.crowdstrike.com")
+        action_search._save_cache([{"id": "x"}])
+        with open(cache_file, encoding="utf-8") as f:
+            assert "client-a-secretish-id" not in f.read()
+
+    def test_paginate_all_refetches_after_switching_credentials(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        self._use_creds(monkeypatch, "client-a", "https://api.us-2.crowdstrike.com")
+        action_search._save_cache([{"id": "from-a", "name": "Only In A"}])
+
+        self._use_creds(monkeypatch, "client-b", "https://api.us-2.crowdstrike.com")
+        _mock_client(monkeypatch, [{"id": "from-b", "name": "Only In B"}])
+        assert [r["id"] for r in action_search._paginate_all()] == ["from-b"]
+
+
 class TestFormatVendorsTable:
     """Test vendor table formatting."""
 
@@ -411,7 +489,7 @@ class TestCacheAge:
         os.utime(cache_file, (old, old))
 
         assert action_search._load_cache(progress=True) is None
-        assert "auto-refreshing" in capsys.readouterr().out
+        assert "auto-refreshing" in capsys.readouterr().err
 
     def test_corrupt_cache_returns_none(self, tmp_path, monkeypatch):
         cache_file = str(tmp_path / ".c.json")
@@ -460,7 +538,7 @@ class TestFetchPageWithRetry:
         client.search_activities.side_effect = _search
         body = action_search._fetch_page_with_retry(client, 0, progress=True)
         assert body == {"resources": []}
-        assert "retrying (1/3)" in capsys.readouterr().out
+        assert "retrying (1/3)" in capsys.readouterr().err
 
     def test_non_200_raises_and_eventually_fails(self, monkeypatch, capsys):
         monkeypatch.setattr(action_search.time, "sleep", lambda _s: None)
@@ -470,7 +548,7 @@ class TestFetchPageWithRetry:
             client, 100, max_retries=2, progress=True
         )
         assert body is None
-        assert "Failed after 2 retries" in capsys.readouterr().out
+        assert "Failed after 2 retries" in capsys.readouterr().err
 
 
 class TestPaginateAll:
@@ -482,7 +560,7 @@ class TestPaginateAll:
         action_search._save_cache([{"id": "cached", "name": "X"}])
         result = action_search._paginate_all(progress=True)
         assert result == [{"id": "cached", "name": "X"}]
-        assert "Using cached catalog" in capsys.readouterr().out
+        assert "Using cached catalog" in capsys.readouterr().err
 
     def test_fetches_and_saves_when_no_cache(self, tmp_path, monkeypatch, capsys):
         cache_file = str(tmp_path / ".c.json")
@@ -519,7 +597,7 @@ class TestPaginateAll:
         result = action_search._paginate_all(progress=True)
         assert len(result) == 2  # returned for immediate use
         assert action_search._load_cache() is None  # NOT persisted
-        assert "scan incomplete" in capsys.readouterr().out
+        assert "scan incomplete" in capsys.readouterr().err
 
     def test_first_page_failure_raises(self, tmp_path, monkeypatch):
         """No data at all must be an error, not an empty catalog ('no actions found')."""
@@ -914,3 +992,49 @@ class TestMain:
         out = capsys.readouterr().out
         assert "Found 1 action(s) matching vendor 'Okta'" in out
         assert "Okta Suspend" in out
+
+
+class TestJsonStdoutIsPureJson:
+    """With --json, stdout holds one JSON document; progress goes to stderr."""
+
+    _CATALOG = [{"id": "a1", "name": "Contain host", "vendor": "CrowdStrike"}]
+
+    def _run(self, monkeypatch, capsys, *argv):
+        monkeypatch.setattr(sys, "argv", ["action_search.py", *argv])
+        action_search.main()
+        return capsys.readouterr()
+
+    def test_vendors_cache_hit(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        action_search._save_cache(self._CATALOG)
+        captured = self._run(monkeypatch, capsys, "--vendors", "--json")
+        # json.loads raises if anything but the one document is on stdout.
+        assert json.loads(captured.out)
+        assert "Using cached catalog" in captured.err
+
+    def test_vendors_refresh(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        _mock_client(monkeypatch, self._CATALOG, total=1)
+        captured = self._run(monkeypatch, capsys, "--vendors", "--json")
+        assert json.loads(captured.out)
+        assert "Scanning actions" in captured.err
+
+    def test_search_falls_back_to_full_scan(self, tmp_path, monkeypatch, capsys):
+        """A search the FQL filter can't answer scans the whole catalog."""
+        monkeypatch.setattr(action_search, "_CACHE_FILE", str(tmp_path / ".c.json"))
+        action_search._save_cache(self._CATALOG)
+        monkeypatch.setattr(action_search, "_fql_search", lambda *a, **k: None)
+        captured = self._run(monkeypatch, capsys, "--search", "contain", "--json")
+        assert [r["id"] for r in json.loads(captured.out)] == ["a1"]
+        assert "Using cached catalog" in captured.err
+
+    def test_stale_cache_refresh(self, tmp_path, monkeypatch, capsys):
+        cache_file = str(tmp_path / ".c.json")
+        monkeypatch.setattr(action_search, "_CACHE_FILE", cache_file)
+        action_search._save_cache(self._CATALOG)
+        old = time.time() - 2 * action_search._CACHE_TTL
+        os.utime(cache_file, (old, old))
+        _mock_client(monkeypatch, self._CATALOG, total=1)
+        captured = self._run(monkeypatch, capsys, "--vendors", "--json")
+        assert json.loads(captured.out)
+        assert "auto-refreshing" in captured.err

@@ -13,6 +13,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import sys
 import os
@@ -21,7 +22,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "common", "scripts"))
 import _bootstrap  # pylint: disable=wrong-import-position
 _bootstrap.ensure_deps(__file__)  # re-exec via managed venv if deps are missing
-from auth import get_client  # pylint: disable=wrong-import-position
+from auth import get_client, get_credentials  # pylint: disable=wrong-import-position
 
 # Fix Windows console encoding
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -34,6 +35,12 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 # embedded in the JSON, so a stale cache auto-refreshes on the next scan.
 # This prevents a long-lived snapshot from hiding newly shipped action types
 # (e.g. Inline.Python, Event Query).  Use --clear-cache to force a refresh.
+#
+# The catalog differs between CIDs (Store plugins, Foundry app actions, and
+# on-demand workflows exist only where they're installed), so each cache records
+# a hash of the API host and client ID that filled it. A run with other
+# credentials treats it as a miss and refetches instead of reading another CID's
+# catalog.
 _CACHE_DIR = os.path.dirname(os.path.realpath(__file__))
 _CACHE_FILE = os.path.join(_CACHE_DIR, ".action_cache.json")
 _CACHE_TTL = 3600  # 1 hour
@@ -136,6 +143,16 @@ def _fql_vendor(vendor, limit=200):
 # ── Local cache for full-catalog operations ────────────────────────────────
 
 
+def _cache_owner():
+    """Return a hash identifying the credentials the catalog is fetched with.
+
+    Hashing keeps the client ID out of the cache file, which sits next to the
+    script and outlives the session.
+    """
+    client_id, _secret, base_url = get_credentials()
+    return hashlib.sha256(f"{base_url}|{client_id}".encode("utf-8")).hexdigest()
+
+
 def _cache_age_seconds():
     """Return the cache file's age in seconds from its mtime, or None if absent."""
     if not os.path.isfile(_CACHE_FILE):
@@ -146,21 +163,28 @@ def _cache_age_seconds():
         return None
 
 
+def _progress(*args, **kwargs):
+    """Print a progress or cache notice to stderr, so --json stdout stays one document."""
+    print(*args, file=sys.stderr, **kwargs)
+
+
 def _load_cache(progress=False):
     """Load the cached catalog if it exists and is fresher than the TTL.
 
     Freshness is based on the cache file's modification time. A cache at or
     past _CACHE_TTL (1 hour) is treated as stale: this returns None so the
     caller re-fetches the live catalog, and prints an auto-refresh notice when
-    progress is on. Returns the cached resources list, or None when the cache
-    is absent, stale, or unreadable.
+    progress is on. A cache filled with other credentials (another profile or
+    CID), or written before caches recorded their owner, is also a miss.
+    Returns the cached resources list, or None when the cache is absent, stale,
+    unreadable, or belongs to other credentials.
     """
     age = _cache_age_seconds()
     if age is None:
         return None
     if age >= _CACHE_TTL:
         if progress:
-            print(
+            _progress(
                 f"  Local action cache is {age / 3600:.1f} hours old "
                 f"(TTL 1 hour) — auto-refreshing from API..."
             )
@@ -168,8 +192,13 @@ def _load_cache(progress=False):
     try:
         with open(_CACHE_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
+        if data.get("owner") != _cache_owner():
+            if progress:
+                print("  Local action cache belongs to other credentials — fetching this CID's catalog...",
+                      file=sys.stderr)
+            return None
         return data["resources"]
-    except (json.JSONDecodeError, KeyError, OSError):
+    except (json.JSONDecodeError, KeyError, OSError, AttributeError):
         return None
 
 
@@ -177,7 +206,7 @@ def _save_cache(resources):
     """Persist catalog to local cache file."""
     try:
         with open(_CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump({"ts": time.time(), "resources": resources}, f)
+            json.dump({"ts": time.time(), "owner": _cache_owner(), "resources": resources}, f)
     except OSError:
         pass  # non-fatal — next run will just re-fetch
 
@@ -203,11 +232,11 @@ def _fetch_page_with_retry(client, offset, max_retries=3, progress=False):
         except (ConnectionError, RuntimeError, OSError):
             if attempt < max_retries:
                 if progress:
-                    print(f"\n  Connection error, retrying ({attempt}/{max_retries})...", flush=True)
+                    _progress(f"\n  Connection error, retrying ({attempt}/{max_retries})...", flush=True)
                 time.sleep(2 * attempt)
             else:
                 if progress:
-                    print(f"\n  Failed after {max_retries} retries at offset {offset}.")
+                    _progress(f"\n  Failed after {max_retries} retries at offset {offset}.")
                 return None
     return None
 
@@ -218,7 +247,7 @@ def _paginate_all(progress=False):
     if cached is not None:
         if progress:
             age = _cache_age_seconds() or 0
-            print(f"  Using cached catalog ({len(cached)} actions, {age / 3600:.1f} hr old)")
+            _progress(f"  Using cached catalog ({len(cached)} actions, {age / 3600:.1f} hr old)")
         return cached
 
     client = get_client()
@@ -238,7 +267,7 @@ def _paginate_all(progress=False):
             # a fresh mtime would silently serve incomplete results for the full
             # TTL, the exact failure the cache is meant to prevent.
             if progress and resources:
-                print(
+                _progress(
                     f"\n  WARNING: scan incomplete ({len(resources)} actions fetched "
                     f"before the error) — results not cached.",
                     flush=True,
@@ -252,11 +281,11 @@ def _paginate_all(progress=False):
         resources.extend(page)
         offset += len(page)
         if progress and total:
-            print(f"\r  Scanning actions... ({min(offset, total)}/{total})", end="", flush=True)
+            _progress(f"\r  Scanning actions... ({min(offset, total)}/{total})", end="", flush=True)
         if offset >= total:
             break
     if progress:
-        print()
+        _progress()
 
     # Only reached when pagination completed (no mid-scan failure), so the
     # catalog is whole and safe to cache.

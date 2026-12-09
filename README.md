@@ -244,7 +244,7 @@ If the credentials are right but the self-test still reports "could not obtain t
 
 ### Stale action cache
 
-Action discovery caches results locally. If a newly shipped action type (e.g., a new native action) doesn't appear, refresh the cache:
+Action discovery caches one catalog locally for an hour and records which credentials filled it. Switching profiles or CIDs fetches the new CID's catalog and replaces the cache, so switching back fetches again. If a newly shipped action type (e.g., a new native action) doesn't appear, refresh the cache:
 
 ```bash
 python skills/authoring/scripts/action_search.py --clear-cache
@@ -282,7 +282,9 @@ pytest tests/ --cov=common/scripts --cov=skills --cov=scripts --cov-report=term-
 ./test-hooks.sh             # Unit-tests the skill router and cross-plugin bridge hooks
 ./test-validate.sh          # Validates SKILL.md frontmatter, Python syntax, and reference docs
 ./test-scorecard-parser.sh  # Unit-tests the verify-workflows.sh scorecard (status/PASS/FAIL parsing)
+./test-verify-workflows.sh  # Stubs every API call to check verify-workflows.sh only acts on what it imported
 ./test-skill-scorecard.sh   # Unit-tests the test-skill.sh scorecard (authoring anti-patterns + deploy-churn counting)
+./test-ab-red-failure.sh    # Stubs test-skill.sh to check run-ab-test.sh stops when the --no-skill baseline run fails
 ```
 
 Run these after any hook, skill, or script change. They're fast and need no credentials.
@@ -305,9 +307,10 @@ Runs the canonical prompt end-to-end: the skill authors a workflow, validates it
 ./verify-workflows.sh                 # full run: script phase + browser phase
 ./verify-workflows.sh --skip-browser  # script phase only (API, no browser)
 ./verify-workflows.sh --skip-deploy   # validate only (no credentials)
+./verify-workflows.sh --use-virustotal # opt in to verifying a trusted VirusTotal workflow
 ```
 
-Two-phase verification that workflow YAML files actually work. Phase 1 (script-based) runs each workflow through validation, import, trigger, and monitoring using the fusion-skills Python scripts. Phase 2 (browser) drives the Falcon console to configure the VirusTotal credential, publish, and execute — the part the API cannot do — and runs by default, prompting for a console login. A workflow only passes if every phase that ran succeeds.
+The verifier imports a temporary copy named `<name> [verify-<id>]` and deletes it unless you pass `--keep`. Phase 1 validates and imports the YAML, then runs eligible On-demand workflows via the API. Phase 2 opens event-driven workflows in the Falcon console to check that the editor renders. For an On-demand workflow with one HTTP GET to `https://www.virustotal.com/api/v3/`, `--use-virustotal` also lets Phase 2 select an existing credential named `VirusTotal` and publish the copy. The API run waits for successful configuration; other credentialed workflows need manual verification. The verifier never handles the key itself. Review all workflow actions before running verification: temporary definitions do not sandbox what the actions can do.
 
 ### Multi-assistant smoke test
 
@@ -331,6 +334,8 @@ Gives each installed assistant (Claude Code, Codex, Copilot CLI, Cursor, Antigra
 ```
 
 Compares baseline ref skills (RED) against local branch skills (GREEN), with smart baseline caching. Use `tail-test.sh` in another terminal to watch the active run's tool calls in real time.
+
+`--no-skill` requires `timeout` or `gtimeout` (`brew install coreutils` on macOS). Its result is not reused as a normal baseline.
 
 DEPLOYED in the scorecard means the workflow imported, which doesn't prove it will release. Add `--release-check` when a change could affect whether workflows release, such as edits to triggers, templates, or `validate.py`. It releases each run's workflow and adds a Released row to the comparison. Released workflows are live until the cleanup deletes them a few seconds later, so an NG-SIEM workflow could fire on a real detection in that window. That's why the flag is opt-in.
 

@@ -1,6 +1,6 @@
 ---
 name: detection-enrichment
-description: Enrich a detection's indicators (IP, domain, URL, file hash) with VirusTotal threat intelligence in a Falcon Fusion workflow, then write the results back as case/alert comments and tags or push malicious indicators to a blocklist
+description: Enrich a detection's indicators (IP, domain, URL, file hash) with VirusTotal threat intelligence in a Falcon Fusion workflow, then write the results back as case/alert comments and tags or push malicious indicators to a blocklist, including blocking an IP across several security vendors with the Comprehensive Block IP playbook
 source: CrowdStrike Content Library playbooks "Domain Enrichment VirusTotal" (https://falcon.crowdstrike.com/login/?unilogin=true&next=/content-library/details/global:fusion_playbook:3452ba7ac9334fef873e029cd77f3a5d) and "Enrich URL on-demand with VirusTotal and add to Zscaler blocklist" (https://falcon.crowdstrike.com/login/?unilogin=true&next=/content-library/details/global:fusion_playbook:869720e0f8464b388d6aa25724b451c7)
 example: skills/authoring/examples/threat-intel/domain-enrichment-virustotal.yaml, skills/authoring/examples/threat-intel/enrich-url-virustotal-zscaler-blocklist.yaml
 skills: [authoring, deployment, execution]
@@ -61,6 +61,21 @@ confirm it with `action_search.py --details` if an import rejects it).
 
 VirusTotal and Zscaler plugin actions reference a `config_id` created in the console and specific
 to the CID. Discover it or ask the user; never invent one.
+
+## Blocking an IP across several vendors
+
+When the user wants to block an IP across more than one security product, start from the Content Library's **Comprehensive Block IP** playbook (Fusion SOAR → Content library → Playbooks) instead of building a fan-out of Store plugin actions. It takes an IPv4 or IPv6 address and blocks it in any of AWS, Azure Firewall, Cisco ASA, Cloudflare Zero Trust, Cloudflare Email Security, FortiGate (cloud and on-prem), Netskope, Okta, Proofpoint, Sophos, and Zscaler. It reports success, partial success, failure, or skipped for each one, then comments on and tags the case or detection and sends an email or Slack notification.
+
+Two things to tell the user before they deploy it:
+
+- **It runs in dry-run mode by default.** It logs what it would block until its `enable_preventive_actions` variable is set to `true`. Recommend a dry run first, since blocking can affect production systems and users.
+- **Each integration needs a configuration in the CrowdStrike Store first.** An integration with no configuration when the playbook is deployed doesn't get its actions created.
+
+The playbook uses an On demand trigger. Once it is released and enabled, Falcon Fusion SOAR creates an action named after it, so find that action with `action_search.py --search "Comprehensive Block IP"` and inspect its input schema with `--details`. Treat `enable_preventive_actions` as a playbook setting unless that schema explicitly exposes it as an input. A detection's severity describes the detection, not each IP in it, and `DestinationIPs` often includes resolvers, CDNs, SaaS endpoints, and internal hosts. So gate every IP, not the detection, before calling the playbook with prevention on:
+
+1. **Check the IP itself.** Enrich it (the VirusTotal pattern above) and block only when its own verdict is malicious.
+2. **Skip protected destinations.** Skip private and reserved addresses, and match the IP against an allowlist lookup of the exact addresses of your resolvers, gateways, and critical SaaS (see `lookup-enrichment.md`). Never block an IP that matches.
+3. **Have a person approve, or leave the playbook in dry-run.** Route each remaining IP through an approval step (see `human-in-the-loop-containment.md`) before calling a prevention-enabled playbook. Without an approval step, keep the dry-run default and only log what would be blocked.
 
 ## When to Route Elsewhere
 

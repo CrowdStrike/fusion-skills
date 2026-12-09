@@ -33,7 +33,7 @@ jobs:
           python -m venv .venv
           source .venv/bin/activate
           pip install --upgrade pip
-          pip install pyyaml crowdstrike-falconpy
+          pip install -r requirements.txt
       - name: Run hook tests
         run: |
           source .venv/bin/activate
@@ -44,8 +44,11 @@ jobs:
           ./test-validate.sh
       - name: Run scorecard parser tests
         run: |
+          source .venv/bin/activate
           ./test-scorecard-parser.sh
+          ./test-verify-workflows.sh
           ./test-skill-scorecard.sh
+          ./test-ab-red-failure.sh
           ./test-skill-isolation.sh
           ./test-agy-plugin-swap.sh
           ./test-cursor-plugin-stash.sh
@@ -295,7 +298,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
       - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238  # v6.2.0
         with:
-          node-version: 26.13.0
+          node-version: 26.14.0
       - name: Run markdownlint
         run: npx markdownlint-cli2 "**/*.md"
       - name: Check relative markdown links resolve

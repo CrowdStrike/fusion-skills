@@ -1,6 +1,7 @@
 """Tests for import_workflows.py — input expansion, name extraction,
 duplicate checking, single-file import, and the main import flow."""
 
+import json
 from unittest.mock import MagicMock
 
 import pytest
@@ -295,7 +296,7 @@ class TestImportSingleFile:
 
     def test_replace_restores_old_definition_when_import_fails(self, tmp_path, monkeypatch, capsys):
         """If the import fails after the delete, re-import the exported backup so
-        the CID never ends up with neither version."""
+        the previous version can be recovered."""
         f = tmp_path / "wf.yaml"
         f.write_text("name: My Workflow\n")
         existing = {"my workflow": [{"id": "old_id", "name": "My Workflow"}]}
@@ -319,7 +320,9 @@ class TestImportSingleFile:
         assert status == "IMPORT FAILED"
         assert wf_id is None
         assert imported[1] == "name: My Workflow\n# backup of old_id\n"
-        assert "RESTORED previous version (new ID: restored_id)" in capsys.readouterr().out
+        assert existing["my workflow"] == [{"id": "restored_id", "name": "My Workflow"}]
+        out = capsys.readouterr().out
+        assert "RESTORED previous version" in out and "new ID: restored_id" in out
 
     def test_replace_keeps_backup_file_when_restore_fails(self, tmp_path, monkeypatch, capsys):
         f = tmp_path / "wf.yaml"
@@ -370,6 +373,109 @@ class TestImportSingleFile:
         assert status == "REPLACE FAILED"
         assert wf_id is None
         mock_client.import_definition.assert_not_called()
+
+    def test_replace_partial_delete_restores_what_it_deleted(self, tmp_path, monkeypatch, capsys):
+        """Two copies: the first delete succeeds, the second fails. The first copy
+        must be put back rather than lost, and nothing new is imported."""
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: My Workflow\n")
+        existing = import_workflows.index_by_name([
+            {"id": "old_1", "name": "My Workflow"}, {"id": "old_2", "name": "My Workflow"},
+        ])
+        imported = []
+
+        def fake_import(data_file):
+            with open(data_file, encoding="utf-8") as fh:
+                imported.append(fh.read())
+            return {"body": {"resources": [{"id": "restored_1"}], "errors": []}}
+
+        mock_client = MagicMock()
+        mock_client.delete_definitions.side_effect = [
+            {"body": {"resources": ["old_1"], "errors": []}},
+            {"status_code": 403, "body": {"resources": [], "errors": [{"message": "denied"}]}},
+        ]
+        mock_client.import_definition.side_effect = fake_import
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        _, status, wf_id = import_workflows._import_single_file(
+            str(f), existing, skip_validate=True, replace=True
+        )
+        assert status == "REPLACE FAILED"
+        assert wf_id is None
+        # Only old_1's backup is re-imported: old_2 was never deleted, and the
+        # replacement YAML is not imported on top of a half-finished replace.
+        assert imported == ["name: My Workflow\n# backup of old_1\n"]
+        out = capsys.readouterr().out
+        assert "RESTORED previous version" in out and "new ID: restored_1" in out
+        next_file = tmp_path / "next.yaml"
+        next_file.write_text("name: My Workflow\n")
+        exported = []
+        monkeypatch.setattr(import_workflows, "export_definition",
+                            lambda wf_id: exported.append(wf_id) or "name: My Workflow\n")
+        mock_client.delete_definitions.side_effect = None
+        mock_client.delete_definitions.return_value = {"body": {"resources": [], "errors": []}}
+        import_workflows._import_single_file(str(next_file), existing, skip_validate=True, replace=True)
+        assert exported == ["old_2", "restored_1"]
+
+    def test_replace_partial_delete_keeps_backup_when_restore_fails(self, tmp_path, monkeypatch, capsys):
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: My Workflow\n")
+        existing = import_workflows.index_by_name([
+            {"id": "old_1", "name": "My Workflow"}, {"id": "old_2", "name": "My Workflow"},
+        ])
+        mock_client = MagicMock()
+        mock_client.delete_definitions.side_effect = [
+            {"body": {"resources": ["old_1"], "errors": []}},
+            {"body": {"resources": [], "errors": [{"message": "denied"}]}},
+        ]
+        mock_client.import_definition.return_value = {
+            "status_code": 500, "body": {"resources": [], "errors": [{"message": "boom"}]}}
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        import_workflows._import_single_file(str(f), existing, skip_validate=True, replace=True)
+        assert existing["my workflow"] == [{"id": "old_2", "name": "My Workflow"}]
+        out = capsys.readouterr().out
+        backup_path = out.split("backup saved at ", 1)[1].split()[0]
+        with open(backup_path, encoding="utf-8") as fh:
+            assert "backup of old_1" in fh.read()
+
+    def test_restored_definition_is_reported_as_disabled(self, tmp_path, monkeypatch, capsys):
+        """A restore is a new import: new ID, not enabled, so say what to do."""
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: My Workflow\n")
+        existing = {"my workflow": [{"id": "old_id", "name": "My Workflow"}]}
+        mock_client = MagicMock()
+        mock_client.delete_definitions.return_value = {"body": {"resources": ["old_id"], "errors": []}}
+        mock_client.import_definition.side_effect = [
+            {"status_code": 400, "body": {"resources": [], "errors": [{"message": "bad"}]}},
+            {"body": {"resources": [{"id": "restored_id"}], "errors": []}},
+        ]
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        import_workflows._import_single_file(str(f), existing, skip_validate=True, replace=True)
+        out = capsys.readouterr().out
+        assert "restored_id" in out and "not enabled" in out
+        assert "old_id" in out  # the ID that no longer exists is named
+
+    def test_replace_success_says_new_id_is_not_enabled(self, tmp_path, monkeypatch, capsys):
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: My Workflow\n")
+        existing = {"my workflow": [{"id": "old_id", "name": "My Workflow"}]}
+        mock_client = MagicMock()
+        mock_client.delete_definitions.return_value = {"body": {"resources": ["old_id"], "errors": []}}
+        mock_client.import_definition.return_value = {"body": {"resources": [{"id": "new_id"}], "errors": []}}
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        import_workflows._import_single_file(str(f), existing, skip_validate=True, replace=True)
+        out = capsys.readouterr().out
+        assert "replaces old_id" in out and "not enabled" in out
+
+    def test_plain_import_has_no_replace_note(self, tmp_path, monkeypatch, capsys):
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: My Workflow\n")
+        mock_client = MagicMock()
+        mock_client.import_definition.return_value = {"body": {"resources": [{"id": "new_id"}], "errors": []}}
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        import_workflows._import_single_file(str(f), {}, skip_validate=True, replace=True)
+        out = capsys.readouterr().out
+        assert "Imported — ID: new_id" in out
+        assert "replaces" not in out
 
     def test_replace_validates_before_deleting(self, tmp_path, monkeypatch):
         """A replacement that fails validation must leave the existing definition alone."""
@@ -458,6 +564,37 @@ class TestImportSingleFile:
 
 class TestMain:
     """Test the CLI main flow end-to-end with mocks."""
+
+    def test_json_stdout_is_separate_from_human_diagnostics(self, tmp_path, monkeypatch, capsys):
+        f = tmp_path / "sample.yaml"
+        f.write_text("name: Example\n")
+        mock_client = MagicMock()
+        mock_client.import_definition.return_value = {"body": {"resources": [{"id": "new_id"}]}}
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        monkeypatch.setattr("sys.argv", ["import_workflows.py", "--json", "--skip-validate",
+                                       "--skip-duplicate-check", str(f)])
+        import_workflows.main()
+        out = capsys.readouterr()
+        assert json.loads(out.out) == [{"file": "sample.yaml", "status": "IMPORTED", "definition_id": "new_id"}]
+        assert "Imported" in out.err
+
+    def test_json_reports_a_failed_import_and_exits_nonzero(self, tmp_path, monkeypatch, capsys):
+        """verify-workflows.sh reads this output; a failure must still be one JSON
+        document on stdout, with no definition ID, and a non-zero exit."""
+        f = tmp_path / "sample.yaml"
+        f.write_text("name: Example\n")
+        mock_client = MagicMock()
+        mock_client.import_definition.return_value = {
+            "status_code": 400, "body": {"resources": [], "errors": [{"message": "bad trigger"}]}}
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        monkeypatch.setattr("sys.argv", ["import_workflows.py", "--json", "--skip-validate",
+                                       "--skip-duplicate-check", str(f)])
+        with pytest.raises(SystemExit) as exc:
+            import_workflows.main()
+        assert exc.value.code == 1
+        out = capsys.readouterr()
+        assert json.loads(out.out) == [{"file": "sample.yaml", "status": "IMPORT FAILED", "definition_id": None}]
+        assert "bad trigger" in out.err
 
     def test_no_files_exits_1(self, monkeypatch, capsys):
         monkeypatch.setattr("sys.argv", ["import_workflows.py", "/nope/*.yaml"])
