@@ -69,10 +69,11 @@ def summarize(result):
     output = result.get("output_data")
     if output:
         lines.append(f"  Output data:\n{json.dumps(output, indent=4)}")
-    if lines or normalize_status(result.get("status")) in SUCCESS_STATUSES:
-        return lines
-    lines.append("  No action reported an error. Run with --json and read "
-                 "activities[].status and activities[].result.")
+    # A run still in progress, or paused at a human-input step, has no error to
+    # find yet, so the debugging hint is only for a failed run.
+    if not lines and normalize_status(result.get("status")) == "failed":
+        lines.append("  No action reported an error. Run with --json and read "
+                     "activities[].status and activities[].result.")
     return lines
 
 

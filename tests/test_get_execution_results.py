@@ -130,8 +130,10 @@ class TestSummarize:
         lines = get_execution_results.summarize({"status": "Failed", "activities": []})
         assert any("--json" in line for line in lines)
 
-    def test_plain_success_prints_nothing_extra(self):
-        assert get_execution_results.summarize({"status": "Completed", "activities": []}) == []
+    @pytest.mark.parametrize("status", ["Completed", "In progress", "Action required"])
+    def test_non_failed_run_prints_no_debugging_hint(self, status):
+        """A running or paused run has no error to find yet."""
+        assert get_execution_results.summarize({"status": status, "activities": []}) == []
 
 
 class TestSuccessStatuses:

@@ -304,12 +304,13 @@ def main():
 
     ok, exec_id, resp = execute_workflow(args.id, params)
 
-    if not ok:
-        print(f"\n  Execution FAILED: {resp}", file=log)
-        sys.exit(1)
-    if not exec_id:
-        print("\n  Execution FAILED: the API accepted the request but returned no execution ID.",
-              file=log)
+    if not ok or not exec_id:
+        reason = (str(resp) if not ok else
+                  "the API accepted the request but returned no execution ID.")
+        print(f"\n  Execution FAILED: {reason}", file=log)
+        if args.json:
+            print(json.dumps({"definition_id": args.id, "status": "error",
+                              "message": reason}, indent=2))
         sys.exit(1)
 
     print(f"  Execution ID: {exec_id}", file=log)

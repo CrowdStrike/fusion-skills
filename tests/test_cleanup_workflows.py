@@ -175,13 +175,19 @@ def test_run_skips_missing_named_workflow(monkeypatch):
     assert called_ids == ["id-a"]
 
 
-def test_run_returns_1_on_delete_error(monkeypatch):
-    client = _client_with([{"id": "id-a", "name": "wf-a-run-1"}])
+def test_run_failed_batch_reports_nothing_deleted(monkeypatch, capsys):
+    """On a failed batch the API echoes every ID in resources but deletes none."""
+    client = _client_with([{"id": "id-a", "name": "wf-a-run-1"}, {"id": "id-b", "name": "wf-b-run-2"}])
     client.delete_definitions.return_value = {
-        "body": {"resources": [], "errors": [{"message": "boom"}]}
+        "status_code": 404,
+        "body": {"resources": ["id-a", "id-b"],
+                 "errors": [{"code": 404, "message": "definition with id id-a not found"}]},
     }
     _install_client(monkeypatch, client)
     assert cw.run(cw.parse_args(["--all-test", "--yes"])) == 1
+    out = capsys.readouterr()
+    assert "PASS: deleted" not in out.out
+    assert "0 deleted" in out.out and "2 failed" in out.out
 
 
 def test_run_returns_1_on_delete_error_status(monkeypatch):

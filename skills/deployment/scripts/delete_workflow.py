@@ -82,35 +82,47 @@ def delete_definitions(ids):
     {body: {resources: [...], errors: [...]}} envelope. On success ``resources``
     lists the deleted IDs. On an error the API deletes nothing, even though
     ``resources`` still echoes every requested ID (verified live: one stale ID
-    fails the whole batch with "definition with id ... not found"), so a failed
-    call returns an empty list. Returns (success, message, deleted_ids).
+    fails the whole batch with a 404 "definition with id ... not found", and
+    the other IDs survive), so a failed call returns an empty list. Returns
+    (success, message, deleted_ids, errors), where errors is the API's error
+    list (or a synthesized one for a transport failure).
     """
     try:
         client = get_client()
         resp = client.delete_definitions(ids=ids)
         status = resp.get("status_code")
         body = resp["body"]
-        errors = body.get("errors", [])
+        errors = body.get("errors") or []
         if errors:
             msg = "; ".join(e.get("message", str(e)) for e in errors)
-            return False, msg, []
+            return False, msg, [], errors
         if status and status >= 400:
-            return False, f"API returned status {status}", []
-        return True, "OK", body.get("resources", [])
+            msg = f"API returned status {status}"
+            return False, msg, [], [{"code": status, "message": msg}]
+        return True, "OK", body.get("resources") or [], []
     except (ConnectionError, RuntimeError, OSError) as exc:
-        return False, str(exc), []
+        return False, str(exc), [], [{"message": str(exc)}]
+
+
+def only_not_found(errors):
+    """True when every batch error is the API's "definition ... not found"."""
+    return bool(errors) and all(
+        e.get("code") == 404 and "not found" in str(e.get("message", "")).lower()
+        for e in errors
+    )
 
 
 def delete_each(ids):
     """Delete IDs one at a time, so one stale ID doesn't block the rest.
 
-    Returns (deleted_ids, failures) where failures is [(id, message), ...].
+    Returns (deleted_ids, failures) where failures is [(id, message), ...]. An
+    ID counts as deleted only when the API's resources confirm it.
     """
     deleted, failures = [], []
     for def_id in ids:
-        ok, msg, resources = delete_definitions([def_id])
+        ok, msg, resources, _ = delete_definitions([def_id])
         if ok:
-            deleted.extend(resources or [def_id])
+            deleted.extend(resources)
         else:
             failures.append((def_id, msg))
     return deleted, failures
@@ -209,16 +221,20 @@ def main():
     if not suppress:
         _confirm_or_exit(ids)
 
-    ok, msg, deleted = delete_definitions(ids)
+    ok, msg, deleted, errors = delete_definitions(ids)
     failures = []
-    if not ok and len(ids) > 1:
-        # The API rejects the whole batch when any one ID fails, so retry each
-        # ID on its own and report exactly which ones went.
+    batch_error = None
+    if not ok and len(ids) > 1 and only_not_found(errors):
+        # One stale ID makes the API reject the whole batch and delete nothing,
+        # so retry each ID on its own and report exactly which ones went.
         deleted, failures = delete_each(ids)
         ok = not failures
         msg = "OK" if ok else "; ".join(f"{i}: {m}" for i, m in failures)
     elif not ok:
-        failures = [(ids[0], msg)]
+        # Any other error (auth, rate limit, transport) would fail per ID too,
+        # so report it once rather than retrying every ID.
+        failures = [(i, msg) for i in ids]
+        batch_error = msg if len(ids) > 1 else None
 
     if args.json:
         print(json.dumps({
@@ -234,12 +250,16 @@ def main():
     if deleted or ok:
         # Report what the API deleted, not the request size.
         print(f"\n  Deleted {len(deleted)} workflow definition(s).\n")
-        if ok and len(deleted) < len(ids):
+        if len(deleted) < len(ids) - len(failures):
             print(f"    (the API confirmed {len(deleted)} of {len(ids)} requested ID(s))")
         for name in missing:
             print(f"    (no match, skipped: {name})")
-    for def_id, fail_msg in failures:
-        print(f"\n  DELETE FAILED for {def_id}: {fail_msg}", file=sys.stderr)
+    if batch_error is not None:
+        print(f"\n  DELETE FAILED for all {len(ids)} ID(s), nothing deleted: {batch_error}",
+              file=sys.stderr)
+    else:
+        for def_id, fail_msg in failures:
+            print(f"\n  DELETE FAILED for {def_id}: {fail_msg}", file=sys.stderr)
     if not ok:
         sys.exit(1)
 
