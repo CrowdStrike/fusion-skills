@@ -110,7 +110,8 @@ search for it.
 | Action | `id` | `class` | `version_constraint` |
 |--------|------|---------|----------------------|
 | Event Query | `cdf5c3e0d69f156eaaf56c1f5d3f1b66` | `Inline.QueryEvent` | `~1` |
-| HTTP Request | `1ba474f407d9228fc8fa02cdce8ae8ef` | `Inline.HTTPRequest` | `~1` |
+| Cloud HTTP Request | `1ba474f407d9228fc8fa02cdce8ae8ef` | `Inline.HTTPRequest` | `~1` |
+| CrowdStrike HTTP Request (Falcon API; needs a credential) | `ad9b77de3da84531b79740e5b4076571` | `Inline.HTTPRequest` | `~1` |
 | Python Script | `7fb9eb10b23943efaf1e6082b0ac0338` | `Inline.Python` | `~1` |
 | Send email | `07413ef9ba7c47bf5a242799f59902cc` | — | `~1` |
 | Charlotte AI - LLM Completion | `bdfecafafdb44919a458fcf51d6b93a7_98dec86072334d24b37dd798098cfd63` | — | `~0` |
@@ -119,9 +120,9 @@ search for it.
 VirusTotal, DomainTools, and other threat-intel lookups aren't in this table on purpose: use a Cloud HTTP Request (see HTTP Actions below). Their Store plugin actions need a plugin configured in the console, and release rejects them without it.
 
 These IDs are stable across the commercial clouds (us-1/us-2/eu-1); GovCloud may
-differ. If an import ever rejects one of these `version_constraint` values,
-confirm the current value with `action_search.py --search "<name>"` — the
-platform occasionally bumps an action's major version.
+differ. A wrong `version_constraint` passes import and fails release ("Action was
+not found"). If release rejects one of these, confirm the value with
+`action_search.py --details <id>`.
 
 #### Search for anything not in the table
 
@@ -246,7 +247,6 @@ so newly shipped action types are never hidden.
 | Thought | Reality |
 |---------|---------|
 | "I'll write the YAML, then fill in action IDs later." | Resolve every ID first — from the Common Action IDs table, or `action_search.py`. "Later" never happens — placeholders ship. |
-| "I'll search for the Event Query / HTTP / Send email / Charlotte AI action." | Those are in the Common Action IDs table — use the row directly. |
 | "I'll run `action_search.py \"event query\"` to search." | A bare term prints usage and finds nothing. Use `action_search.py --search \"event query\"`. |
 | "I can guess the action ID format." | IDs are opaque identifiers, only discoverable via the table or the live API. |
 | "The template has `PLACEHOLDER_RAN_006`, I'll copy it." | Templates are structural guides. Substitute a real value before saving. |
@@ -302,7 +302,7 @@ three auth patterns, and response references, see `references/http-actions.md`.
 **Prefer an HTTP Action over a plugin/Store action for enrichment.** For
 VirusTotal, DomainTools, and similar TI lookups, author a Cloud HTTP Request
 (`Inline.HTTPRequest`) — the shape real shipped VirusTotal workflows use.
-**Author it credential-less: omit `definition_id`, leave authentication unset.**
+**Author a Cloud HTTP Request credential-less: omit `definition_id`, leave authentication unset.**
 The imported action shows Authentication = "None"; the user attaches the API key
 in the console after deploy (Create new → API key → Header → `x-apikey`), then it
 runs. Never fabricate a `definition_id`; only set a real 32-char hex id the user
