@@ -18,7 +18,9 @@ class TestTriggerCatalog:
         assert "On demand" in trigger_search.TRIGGER_CATALOG
         assert "Signal" in trigger_search.TRIGGER_CATALOG
         assert "Scheduled" in trigger_search.TRIGGER_CATALOG
-        assert "SubModel" in trigger_search.TRIGGER_CATALOG
+        # SubModel is the loop-internal trigger; as a workflow trigger it fails
+        # release, so the catalog doesn't offer it.
+        assert "SubModel" not in trigger_search.TRIGGER_CATALOG
 
     def test_each_type_has_description(self):
         for name, info in trigger_search.TRIGGER_CATALOG.items():
@@ -90,7 +92,6 @@ class TestListAllTriggers:
             "On demand",
             "Signal",
             "Scheduled",
-            "SubModel",
             "Inbound webhook",
         }
 
@@ -117,7 +118,7 @@ class TestMainCli:
         monkeypatch.setattr("sys.argv", ["trigger_search.py", "--list"])
         trigger_search.main()
         out = capsys.readouterr().out
-        assert "Trigger types (5)" in out
+        assert "Trigger types (4)" in out
         assert "On demand" in out
         assert "Signal" in out
         # A truncated description line is printed under the name.
@@ -138,7 +139,6 @@ class TestMainCli:
             "On demand",
             "Signal",
             "Scheduled",
-            "SubModel",
             "Inbound webhook",
         }
         assert data["On demand"]["description"]
@@ -262,12 +262,14 @@ class TestTriggerFields:
             },
         ]
         rows = trigger_search._flatten_trigger_fields(fields)
-        paths = [r[0] for r in rows]
-        assert "Trigger.Detection.DetectionID" in paths
-        assert "Trigger.Detection.MitreAttack.Tactic" in paths
-        assert "Trigger.Detection.MitreAttack.Technique" in paths
-        # The parent node itself is not emitted as a leaf.
-        assert "Trigger.Detection.MitreAttack" not in paths
+        by_path = {r[0]: r for r in rows}
+        assert "Trigger.Detection.DetectionID" in by_path
+        # A field with children is a list of objects. Release rejects a dotted
+        # path into it, so it's one row listing its keys, not one row per child.
+        assert "Trigger.Detection.MitreAttack.Tactic" not in by_path
+        mitre = by_path["Trigger.Detection.MitreAttack"]
+        assert mitre[3] == "objects"
+        assert "Tactic" in mitre[2] and "Technique" in mitre[2]
 
     def test_search_trigger_fields_sorted_dicts(self, monkeypatch):
         class FakeClient:
@@ -308,13 +310,13 @@ class TestTriggerFields:
             {"path": "Trigger.X", "type": "string", "display": ""}
         ]
 
-    def test_fields_flags_release_rejected_mitre_on_ngsiem(self, monkeypatch, capsys):
+    def test_fields_prints_list_of_objects_with_map_hint(self, monkeypatch, capsys):
         monkeypatch.setattr(
             trigger_search,
             "search_trigger_fields",
             lambda cat: [
-                {"path": "Trigger.Detection.MitreAttack.Tactic",
-                 "type": "string", "display": "MitreAttack tactic"},
+                {"path": "Trigger.Detection.MitreAttack", "type": "complex",
+                 "display": "list of {Tactic, Technique}", "array": "objects"},
             ],
         )
         monkeypatch.setattr(
@@ -323,7 +325,8 @@ class TestTriggerFields:
         )
         trigger_search.main()
         out = capsys.readouterr().out
-        assert "NOT release-valid" in out
+        assert "(list of objects)" in out
+        assert ".map(" in out
 
     def test_fields_flags_release_rejected_description_on_ngsiem(
         self, monkeypatch, capsys
@@ -343,33 +346,14 @@ class TestTriggerFields:
         trigger_search.main()
         assert "NOT release-valid" in capsys.readouterr().out
 
-    def test_fields_flags_release_rejected_edrs_on_recon(self, monkeypatch, capsys):
-        monkeypatch.setattr(
-            trigger_search,
-            "search_trigger_fields",
-            lambda cat: [
-                {"path": "Trigger.ReconNotification.EDRs.Email",
-                 "type": "email", "display": ""},
-            ],
-        )
-        monkeypatch.setattr(
-            "sys.argv",
-            ["trigger_search.py", "--fields", "ReconNotification"],
-        )
-        trigger_search.main()
-        out = capsys.readouterr().out
-        assert "NOT release-valid" in out
-        assert "Get exposed data records" in out
-        assert "Hydrate" not in out
-
     def test_fields_no_reject_note_off_ngsiem(self, monkeypatch, capsys):
-        # Same field path under a different category is not flagged.
+        # A field rejected on NG-SIEM is not flagged under a different category.
         monkeypatch.setattr(
             trigger_search,
             "search_trigger_fields",
             lambda cat: [
-                {"path": "Trigger.Detection.MitreAttack.Tactic",
-                 "type": "string", "display": "MitreAttack tactic"},
+                {"path": "Trigger.Detection.Description",
+                 "type": "string", "display": "Description"},
             ],
         )
         monkeypatch.setattr(
