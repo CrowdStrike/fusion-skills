@@ -47,8 +47,8 @@ per item. Include the input value (e.g., `device_id`) so callers can correlate r
 ### Give every response action a failure path
 When an action changes something (contains a host, revokes sessions, disables an account, runs an RTR command), decide what happens when it fails, and make the workflow say so. Without a failure path, a failed revocation leaves that user's tracking variable half-filled, and a notification after containment can claim a host was contained when it wasn't.
 
-- **Store plugin actions** (Okta, Slack, ServiceNow): an API error fails the action and skips every node after it. Set `continue_on_error: true`, then branch on whether a success field is present. `yaml-schema.md` ("Third-party / plugin actions") shows this for Okta Get User: `data[?'OktaGetUser.body.id'].orValue('') != ''`.
-- **HTTP Actions**: a 4xx or 5xx response completes the action normally, so branch on `response_status_code == 200` before reading body fields. See `http-actions.md`.
+- **Store plugin and response actions** (Okta, Slack, ServiceNow, Contain device): an error fails the action and skips every node after it, so set `continue_on_error: true` and branch on the outcome. If the action returns data on success, branch on a field that's present only then. `yaml-schema.md` ("Third-party / plugin actions") shows this for Okta Get User: `data[?'OktaGetUser.body.id'].orValue('') != ''`. Many response actions return nothing on success (Contain device and Okta - Revoke Sessions return no output), so branch on the action's own entry in the run's error list instead: `data['Workflow.Execution.Errors'] != null && data['Workflow.Execution.Errors'].exists(e, e.SourceNodeID == 'ContainDevice')` means that node failed.
+- **HTTP Actions**: a 4xx or 5xx response completes the action normally, so branch on a 2xx `response_status_code` (an endpoint can return 204 with no body) before reading body fields. See `http-actions.md`.
 
 Send the failed branch somewhere a person will see it: record the item as failed in `WorkflowCustomVariable`, or send a notification that names the failure. Only report success on the branch where the action succeeded.
 
