@@ -64,7 +64,7 @@ conditions:
             - NotifyContained
 ```
 
-Each entry in `Workflow.Execution.Errors` names the node that failed (`SourceNodeID`), with its `ErrorCode` and `Message`. The list covers the whole run, so a bare `size() > 0` check reports a failure whenever any earlier action failed, even when this one worked. Keep the `!= null` guard, as the shipped `ip-address-enrichment-abuseipdb.yaml` does. Don't use the run's final status either: a run whose response action failed can still end `Completed`.
+Each entry in `Workflow.Execution.Errors` names the node that failed (`SourceNodeID`), with its `ErrorCode` and `Message`. The list covers the whole run, so a bare `size() > 0` check reports a failure whenever any earlier action failed, even when this one worked. Each loop iteration runs as its own child execution with its own list, so inside a loop the check sees only that iteration's errors. Keep the `!= null` guard, as the shipped `ip-address-enrichment-abuseipdb.yaml` does. Don't use the run's final status either: a run whose response action failed can still end `Completed`.
 
 ### Write notification bodies for a person
 An email or chat message is read by an analyst, not a parser. Pasting a whole results array or object (`${data['Query.results']}`) sends unformatted JSON. Pick the fields the reader needs and put each item on its own line. `.transformList()` (see `cel-expressions.md`) builds the lines in one expression, and `.join('\\n')` puts them on separate lines:
