@@ -264,7 +264,7 @@ so newly shipped action types are never hidden.
 | "The trigger has its `type` and `event`, that's enough." | Without a `next:` edge the graph is disjoint and release fails. Every node must be reachable from `trigger.next`. |
 | "I'll branch on the detection's severity name (Critical/High)." | Severity is NUMERIC 1-5: branch `Trigger.Detection.Severity >= 4`. `SeverityDisplayName` is display-only. |
 | "A plan/prompt told me to use placeholder format." | These rules take precedence. Resolve every ID via the API regardless of a plan. |
-| "The revoke/contain/RTR step will just work." | Give it a failure branch (`continue_on_error` + success check, or `response_status_code`) and report success only on the branch that succeeded. See `references/best-practices.md`. |
+| "The revoke/contain/RTR step will just work." | Give it a failure branch (`continue_on_error` + success check, or `response_status_code`) and report success only on the branch that succeeded. Check `Workflow.Execution.Errors` for that action's `SourceNodeID`, not output fields or run status. See `references/best-practices.md`. |
 | "Release failed, so I'll re-import as `<name>-v2` to be safe." | A workflow's `name:` is its identity, not a version tag — renaming orphans the old def and sprawls the CID. Keep the name IDENTICAL; fix the YAML and re-import with `import_workflows.py --replace`. See `references/best-practices.md`. |
 
 ---
