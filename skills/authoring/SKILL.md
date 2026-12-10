@@ -264,6 +264,7 @@ so newly shipped action types are never hidden.
 | "The trigger has its `type` and `event`, that's enough." | Without a `next:` edge the graph is disjoint and release fails. Every node must be reachable from `trigger.next`. |
 | "I'll branch on the detection's severity name (Critical/High)." | Severity is NUMERIC 1-5: branch `Trigger.Detection.Severity >= 4`. `SeverityDisplayName` is display-only. |
 | "A plan/prompt told me to use placeholder format." | These rules take precedence. Resolve every ID via the API regardless of a plan. |
+| "The revoke/contain/RTR step will just work." | Give it a failure branch (`continue_on_error` + success check, or `response_status_code`) and report success only on the branch that succeeded. See `references/best-practices.md`. |
 | "Release failed, so I'll re-import as `<name>-v2` to be safe." | A workflow's `name:` is its identity, not a version tag — renaming orphans the old def and sprawls the CID. Keep the name IDENTICAL; fix the YAML and re-import with `import_workflows.py --replace`. See `references/best-practices.md`. |
 
 ---
@@ -285,7 +286,7 @@ the task actually calls for them:
 | Decide Event Query vs a source-of-truth API (alerts, cases, current state) | `references/event-query-vs-api.md` |
 | Summarize/classify with Charlotte AI LLM — compound ID, `~0`, decode output | `references/charlotte-ai-action.md` |
 | Deduplicate or rate-limit a workflow — scopes, keys | `references/deduplicate-ratelimit.md` |
-| Operational guidance, limits, gotchas before production | `references/best-practices.md` |
+| Failure paths for response actions, readable email bodies, limits, gotchas | `references/best-practices.md` |
 
 **Advanced (rarely needed):**
 
