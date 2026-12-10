@@ -7,6 +7,7 @@ import pytest
 
 import trigger_workflow
 import get_execution_results
+from conftest import CONNECT_TIMEOUT, READ_TIMEOUT
 
 
 class TestExecuteWorkflow:
@@ -700,3 +701,29 @@ class TestMain:
         monkeypatch.setattr("sys.argv", ["trigger_workflow.py"])
         with pytest.raises(SystemExit):
             trigger_workflow.main()
+
+
+class TestExecuteTimeout:
+    """A timed-out execute request may still have started a run."""
+
+    def test_execute_workflow_raises_on_timeout(self, monkeypatch):
+        mock_client = MagicMock()
+        mock_client.execute.return_value = READ_TIMEOUT
+        monkeypatch.setattr(trigger_workflow, "get_client", lambda: mock_client)
+        with pytest.raises(trigger_workflow.RequestTimedOut, match="Read timed out"):
+            trigger_workflow.execute_workflow("def_id", {})
+
+    def test_main_reports_unknown_and_says_not_to_rerun(self, monkeypatch, capsys):
+        mock_client = MagicMock()
+        mock_client.execute.return_value = CONNECT_TIMEOUT
+        monkeypatch.setattr(trigger_workflow, "get_client", lambda: mock_client)
+        monkeypatch.setattr("sys.argv", ["trigger_workflow.py", "--id", "def_id",
+                                         "--params", "{}", "--json"])
+        with pytest.raises(SystemExit) as exc:
+            trigger_workflow.main()
+        assert exc.value.code == 1
+        out = json.loads(capsys.readouterr().out)
+        assert out["status"] == "unknown"
+        assert "may have started" in out["message"]
+        assert "Don't run it again" in out["message"]
+        assert mock_client.execute.call_count == 1

@@ -30,7 +30,7 @@ sys.path.insert(
 )
 import _bootstrap  # pylint: disable=wrong-import-position
 _bootstrap.ensure_deps(__file__)  # re-exec via managed venv if deps are missing
-from auth import get_client, raise_for_api_error  # pylint: disable=wrong-import-position
+from auth import get_client, raise_for_api_error, raise_if_timed_out, RequestTimedOut  # pylint: disable=wrong-import-position
 
 # fetch_results and TERMINAL_STATUSES live alongside this script.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -178,6 +178,9 @@ def prompt_for_params(schema):
 def execute_workflow(definition_id, params, depth=1):
     """
     Execute a workflow. Returns (success, execution_id, response_body).
+
+    Raises RequestTimedOut when the execute request timed out, since the run
+    may have started anyway.
     """
     try:
         client = get_client()
@@ -186,6 +189,7 @@ def execute_workflow(definition_id, params, depth=1):
             depth=depth,
             body=params,
         )
+        raise_if_timed_out(resp)
         body = resp["body"]
         errors = body.get("errors", [])
         if errors:
@@ -302,7 +306,17 @@ def main():
     print(f"\n  Executing workflow {args.id}", file=log)
     print(f"  Parameters: {json.dumps(params, indent=2)}", file=log)
 
-    ok, exec_id, resp = execute_workflow(args.id, params)
+    try:
+        ok, exec_id, resp = execute_workflow(args.id, params)
+    except RequestTimedOut as exc:
+        msg = (f"the execute request timed out ({exc}), so the run may have started. "
+               "Don't run it again: check the workflow's executions in the Falcon "
+               "console first.")
+        print(f"\n  Execution UNKNOWN: {msg}", file=log)
+        if args.json:
+            print(json.dumps({"definition_id": args.id, "status": "unknown",
+                              "message": msg}, indent=2))
+        sys.exit(1)
 
     if not ok or not exec_id:
         reason = (str(resp) if not ok else

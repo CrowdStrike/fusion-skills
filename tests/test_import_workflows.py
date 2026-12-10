@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import import_workflows
+from conftest import READ_TIMEOUT
 
 
 class TestExpandInputs:
@@ -668,6 +669,112 @@ class TestImportSingleFile:
         assert first[1] == "IMPORTED"
         assert second[1] == "DUPLICATE"
         assert mock_client.import_definition.call_count == 1
+
+
+class TestImportTimeouts:
+    """A timed-out import or delete may have taken effect, so nothing acts on a guess."""
+
+    @pytest.fixture(autouse=True)
+    def _export_backup(self, monkeypatch):
+        monkeypatch.setattr(
+            import_workflows, "export_definition",
+            lambda wf_id, sanitize=True: f"name: My Workflow\n# backup of {wf_id}\n",
+        )
+        monkeypatch.setattr(import_workflows, "export_draft", lambda wf_id: None)
+        monkeypatch.setattr(import_workflows, "is_enabled_now", lambda wf_id: False)
+
+    @staticmethod
+    def _wf(tmp_path):
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: My Workflow\n")
+        return str(f)
+
+    def test_import_file_raises_on_timeout(self, monkeypatch):
+        mock_client = MagicMock()
+        mock_client.import_definition.return_value = READ_TIMEOUT
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        with pytest.raises(import_workflows.RequestTimedOut):
+            import_workflows.import_file("wf.yaml")
+
+    def test_import_timeout_is_unknown_and_says_to_check(self, tmp_path, monkeypatch, capsys):
+        mock_client = MagicMock()
+        mock_client.import_definition.return_value = READ_TIMEOUT
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        _, status, wf_id = import_workflows._import_single_file(
+            self._wf(tmp_path), {}, skip_validate=True)
+        assert (status, wf_id) == ("IMPORT UNKNOWN", None)
+        out = capsys.readouterr().out
+        assert "may or may not have been created" in out
+        assert 'query_workflows.py --check-name "My Workflow"' in out
+        # Not the 500 "server-side error, report the trace_id" advice.
+        assert "server-side error" not in out
+
+    def test_replace_import_timeout_does_not_restore_and_keeps_backup(self, tmp_path, monkeypatch,
+                                                                       capsys):
+        """Restoring after an import that may have landed could leave two copies."""
+        existing = {"my workflow": [{"id": "old_id", "name": "My Workflow"}]}
+        mock_client = MagicMock()
+        mock_client.delete_definitions.return_value = {"body": {"resources": ["old_id"], "errors": []}}
+        mock_client.import_definition.return_value = READ_TIMEOUT
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        _, status, _ = import_workflows._import_single_file(
+            self._wf(tmp_path), existing, skip_validate=True, replace=True)
+        assert status == "IMPORT UNKNOWN"
+        assert mock_client.import_definition.call_count == 1
+        out = capsys.readouterr().out
+        assert "RESTORED previous version" not in out and "NOT RESTORED: old_id" in out
+        backup_path = out.split("re-import its backup from ", 1)[1].split()[0]
+        with open(backup_path, encoding="utf-8") as fh:
+            assert "backup of old_id" in fh.read()
+
+    def test_replace_delete_timeout_stops_before_importing(self, tmp_path, monkeypatch, capsys):
+        existing = {"my workflow": [{"id": "old_id", "name": "My Workflow"}]}
+        mock_client = MagicMock()
+        mock_client.delete_definitions.return_value = READ_TIMEOUT
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        _, status, wf_id = import_workflows._import_single_file(
+            self._wf(tmp_path), existing, skip_validate=True, replace=True)
+        assert (status, wf_id) == ("REPLACE UNKNOWN", None)
+        mock_client.import_definition.assert_not_called()
+        out = capsys.readouterr().out
+        assert "may or may not still exist" in out
+        backup_path = out.split("Its export is saved at ", 1)[1].split()[0]
+        with open(backup_path, encoding="utf-8") as fh:
+            assert "backup of old_id" in fh.read()
+
+    def test_restore_timeout_keeps_backup_and_says_unknown(self, tmp_path, monkeypatch, capsys):
+        existing = {"my workflow": [{"id": "old_id", "name": "My Workflow"}]}
+        mock_client = MagicMock()
+        mock_client.delete_definitions.return_value = {"body": {"resources": ["old_id"], "errors": []}}
+        mock_client.import_definition.side_effect = [
+            {"status_code": 400, "body": {"resources": [], "errors": [{"message": "bad trigger"}]}},
+            READ_TIMEOUT,
+        ]
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        _, status, _ = import_workflows._import_single_file(
+            self._wf(tmp_path), existing, skip_validate=True, replace=True)
+        assert status == "IMPORT FAILED"
+        out = capsys.readouterr().out
+        assert "RESTORE UNKNOWN" in out
+        backup_path = out.split("re-importing the backup at ", 1)[1].split()[0]
+        with open(backup_path, encoding="utf-8") as fh:
+            assert "backup of old_id" in fh.read()
+        # The restore's outcome is unknown, so its ID isn't indexed as present.
+        assert "my workflow" not in existing
+
+    def test_json_reports_unknown_status_with_reason_and_exits_1(self, tmp_path, monkeypatch, capsys):
+        mock_client = MagicMock()
+        mock_client.import_definition.return_value = READ_TIMEOUT
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        monkeypatch.setattr("sys.argv", ["import_workflows.py", "--json", "--skip-validate",
+                                         "--skip-duplicate-check", self._wf(tmp_path)])
+        with pytest.raises(SystemExit) as exc:
+            import_workflows.main()
+        assert exc.value.code == 1
+        [entry] = json.loads(capsys.readouterr().out)
+        assert entry["status"] == "IMPORT UNKNOWN"
+        assert entry["definition_id"] is None
+        assert "query_workflows.py --check-name" in entry["message"]
 
 
 class TestMain:

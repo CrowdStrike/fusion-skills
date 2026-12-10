@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import delete_workflow as dw
+from conftest import READ_TIMEOUT
 
 
 def _client(defs=None, delete_body=None):
@@ -245,9 +246,10 @@ def test_delete_each_counts_only_confirmed_ids(monkeypatch):
         {"status_code": 200, "body": {"resources": [], "errors": []}},
     ]
     monkeypatch.setattr(dw, "get_client", lambda: client)
-    deleted, failures = dw.delete_each(["id-1", "id-2"])
+    deleted, failures, unknown = dw.delete_each(["id-1", "id-2"])
     assert deleted == ["id-1"]
     assert failures == []
+    assert unknown == []
 
 
 def test_main_errors_without_selector(monkeypatch):
@@ -277,3 +279,58 @@ def test_main_confirmation_suppressed_by_env(monkeypatch):
     monkeypatch.setattr("builtins.input", lambda *_a: pytest.fail("prompted despite suppression"))
     dw.main()
     assert client.delete_definitions.call_args.kwargs["ids"] == ["id-1"]
+
+
+# --------------------------------------------------------------------------
+# timeouts — the delete may have gone through, so the outcome is unknown
+# --------------------------------------------------------------------------
+
+def test_delete_definitions_raises_on_timeout(monkeypatch):
+    client = MagicMock()
+    client.delete_definitions.return_value = READ_TIMEOUT
+    monkeypatch.setattr(dw, "get_client", lambda: client)
+    with pytest.raises(dw.RequestTimedOut):
+        dw.delete_definitions(["id-1"])
+
+
+def test_main_timeout_reports_unknown_and_does_not_retry(monkeypatch, capsys):
+    client = MagicMock()
+    client.delete_definitions.return_value = READ_TIMEOUT
+    monkeypatch.setattr(dw, "get_client", lambda: client)
+    monkeypatch.setattr("sys.argv", ["delete_workflow.py", "--id", "id-1", "--id", "id-2",
+                                     "--json", "--yes"])
+    with pytest.raises(SystemExit) as exc:
+        dw.main()
+    assert exc.value.code == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["unknown"] == ["id-1", "id-2"]
+    assert out["failed"] == [] and out["deleted"] == []
+    assert out["success"] is False
+    assert "may or may not be deleted" in out["message"]
+    assert "query_workflows.py" in out["message"]
+    # A blind per-ID retry could double-delete or mask the real state.
+    assert client.delete_definitions.call_count == 1
+
+
+def test_main_timeout_during_per_id_retry_keeps_confirmed_deletes(monkeypatch, capsys):
+    """After a stale-ID batch failure, one per-ID delete times out: the others still count."""
+    def delete(ids):
+        if len(ids) > 1 or ids == ["id-stale"]:
+            return {"status_code": 404, "body": {"resources": ids, "errors": [
+                {"code": 404, "message": "definition with id id-stale not found"}]}}
+        if ids == ["id-slow"]:
+            return READ_TIMEOUT
+        return {"status_code": 200, "body": {"resources": ids, "errors": []}}
+    client = MagicMock()
+    client.delete_definitions.side_effect = lambda ids: delete(ids)
+    monkeypatch.setattr(dw, "get_client", lambda: client)
+    monkeypatch.setattr("sys.argv", ["delete_workflow.py", "--id", "id-live", "--id", "id-slow",
+                                     "--id", "id-stale", "--yes"])
+    with pytest.raises(SystemExit) as exc:
+        dw.main()
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert "Deleted 1 workflow definition(s)" in captured.out
+    assert "DELETE FAILED for id-stale" in captured.err
+    assert "DELETE UNKNOWN" in captured.err and "id-slow" in captured.err
+    assert "DELETE FAILED for id-slow" not in captured.err

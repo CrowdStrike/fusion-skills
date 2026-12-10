@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **API calls time out instead of hanging** — FalconPy sets no timeout, so a stalled request hung a script forever. Every client now gives up after 10 seconds connecting or 60 seconds waiting for a response. When an execute, import, or delete times out, `trigger_workflow.py`, `import_workflows.py`, `delete_workflow.py`, and `delete_lookup.py` report the outcome as unknown, since the request may have gone through, and say how to check before trying again. `import_workflows.py --replace` doesn't restore the old definition after a timed-out import, which could leave two copies; it keeps the backup on disk instead.
 - **`trigger_search.py --type Scheduled` shows a schedule that releases** — its example used `cron:` and `timezone:`, which import but fail at release, and it left out `event: Schedule`, so import failed too. It now matches `trigger-types.md`: `event: Schedule` plus a `schedule:` block with `time_cycle` and `tz`.
 - **Action search no longer returns another CID's actions** — after you switch profiles or CIDs, `action_search.py` fetches the new CID's catalog instead of reusing the previous one's cache.
 - **Verification uses temporary resources** — `verify_lookup.py` uses an isolated lookup name and `verify-workflows.sh` imports a temporary workflow definition. Actions in an executed workflow can still affect live resources.

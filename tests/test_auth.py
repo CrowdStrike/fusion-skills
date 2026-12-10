@@ -10,6 +10,7 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 import auth
+from conftest import CONNECT_TIMEOUT, READ_TIMEOUT
 
 
 class TestGetCredentials:
@@ -116,6 +117,41 @@ class TestGetCredentials:
             auth.get_credentials()
 
 
+class TestTimedOut:
+    """Recognize a FalconPy timeout response, and nothing else."""
+
+    @pytest.mark.parametrize("resp", [READ_TIMEOUT, CONNECT_TIMEOUT], ids=["read", "connect"])
+    def test_recognizes_both_requests_timeout_messages(self, resp):
+        assert auth.timed_out(resp) is True
+
+    @pytest.mark.parametrize("resp", [
+        {"status_code": 500, "body": {"errors": [{"message": "Internal Server Error: trace-id='x'"}]}},
+        {"status_code": 404, "body": {"errors": [{"code": 404, "message": "definition not found"}]}},
+        {"status_code": 200, "body": {"errors": [], "resources": ["id"]}},
+        {"status_code": 200, "body": {"resources": ["id"]}},
+        {"status_code": 204, "body": b""},
+        {"status_code": 500},
+        None,
+    ], ids=["server-500", "not-found", "empty-errors", "no-errors-key", "non-dict-body",
+            "no-body", "none"])
+    def test_other_responses_are_not_timeouts(self, resp):
+        assert auth.timed_out(resp) is False
+
+    def test_string_error_entry_is_read(self):
+        assert auth.timed_out({"body": {"errors": ["Read timed out."]}}) is True
+
+    def test_raise_if_timed_out_carries_the_request_error(self):
+        with pytest.raises(auth.RequestTimedOut, match="Read timed out"):
+            auth.raise_if_timed_out(READ_TIMEOUT)
+
+    def test_raise_if_timed_out_ignores_an_ordinary_error(self):
+        auth.raise_if_timed_out({"status_code": 500, "body": {"errors": [{"message": "boom"}]}})
+
+    def test_timeout_is_not_a_runtime_error(self):
+        """Scripts catch RuntimeError as an ordinary failure; a timeout must get past them."""
+        assert not issubclass(auth.RequestTimedOut, RuntimeError)
+
+
 class TestGetClient:
     """Test the FalconPy Workflows and NGSIEM client factories."""
 
@@ -129,6 +165,7 @@ class TestGetClient:
             client_id="fake_client_id_1234567890abcdef",
             client_secret="fake_secret_abcdef1234567890",
             base_url="https://api.crowdstrike.com",
+            timeout=(10, 60),
         )
 
     @patch("falconpy.Workflows")
@@ -183,6 +220,7 @@ class TestGetClient:
             client_id="fake_client_id_1234567890abcdef",
             client_secret="fake_secret_abcdef1234567890",
             base_url="https://api.crowdstrike.com",
+            timeout=(10, 60),
         )
 
     @patch("falconpy.NGSIEM")
