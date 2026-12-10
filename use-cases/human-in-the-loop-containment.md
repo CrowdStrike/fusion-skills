@@ -56,8 +56,9 @@ products, each with its own approval-then-contain branch.
 5. **Condition on the response.** An FQL condition
    `RequestHumanInputSendEmail.RequestHumanInput.SendEmail.result.user_response:'Approve'` creates
    the true branch. That long path is the unpinned form the example uses. Pinning the action (see
-   Key Actions) shortens its output paths, so confirm the pinned path with `validate.py` and
-   `action_search.py --details` before you change the pin. A companion condition matches `Decline` or `Timed out` and routes to a comment
+   Key Actions) shortens its output paths, so confirm the pinned path with a release in a test CID and
+   `action_search.py --details` before you change the pin. `validate.py` doesn't know this action's
+   pinned path. A companion condition matches `Decline` or `Timed out` and routes to a comment
    explaining no approval was obtained.
 6. **Contain only on approval.** The approve branch calls "Contain device"
    (`bec9fbeb4999d207937854fd56088107`) with the branch's device/sensor ID and a note recording who
@@ -67,7 +68,7 @@ products, each with its own approval-then-contain branch.
    (`7b77cb5d5ff2651cc51c7c4c610d54d1`) records the approval/decline result on the detection either
    way, for the audit trail.
 8. **Validate, then deploy.** Run `validate.py`, then import and release to the CID. The playbook
-   ships in dry-run mode (`enable_preventive_actions` variable defaults to false); it only contains
+   ships in dry-run mode (`enable_preventive_actions` variable defaults to false). It only contains
    when that variable is set to true, so test before enabling preventive mode.
 
 ## Key Actions
@@ -79,7 +80,7 @@ declares none).
 
 **Pinning an action shortens its output paths.** When you add one of these pins to an action the
 example leaves unpinned, rewrite that action's `${data['...']}` references in the same edit. For
-Device Query, `${data['DeviceQuery.Device.query.devices']}` becomes `${data['DeviceQuery.devices']}`;
+Device Query, `${data['DeviceQuery.Device.query.devices']}` becomes `${data['DeviceQuery.devices']}`.
 `validate.py` flags the long form on a pinned action. Request human input - Send email's catalog
 namespace is `user_input.email`, but its pinned short path wasn't confirmed live, so keep the
 example's unpinned form unless you check the pinned one with a release.
@@ -102,4 +103,4 @@ and a separate Decline/Timed out condition feeds the "no approval obtained" comm
 
 Keep the approval gate in the workflow. If the request needs a custom approval UI, a durable
 approval record in a collection, or serverless logic to decide who to route the approval to, that
-is a Foundry app concern — route to foundry-skills.
+is a Foundry app concern, so route to foundry-skills.

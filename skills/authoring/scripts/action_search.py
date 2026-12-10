@@ -437,7 +437,7 @@ def _format_fields(title, fields):
         return []
     lines = [f"\n  {title} ({len(fields)}):"]
     for field in fields:
-        ftype = field.get("type", "?") + ("[]" if field.get("multiple") else "")
+        ftype = (field.get("type") or "?") + ("[]" if field.get("multiple") else "")
         display = field.get("display", "")
         lines.append(f"    {field.get('name', '?')} [{ftype}]"
                      + (f"  {display}" if display else ""))

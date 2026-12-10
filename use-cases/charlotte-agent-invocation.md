@@ -16,7 +16,7 @@ detection fires, instead of invoking it by hand from the Charlotte AI console.
 This use case is the Fusion half of the pattern only. Building, testing, and
 publishing the agent happens in Charlotte AI > AgentWorks, not in a workflow. Once
 the agent is published, AgentWorks offers a "generate a workflow using this agent"
-option that produces the workflow described below; this use case documents how to
+option that produces the workflow described below. This use case documents how to
 review and scope that workflow, and how to author an equivalent one from scratch.
 
 ## Pattern
@@ -61,10 +61,9 @@ review and scope that workflow, and how to author an equivalent one from scratch
      54 of those 1,017 were at major 2 to 4. Don't carry the LLM Completion
      action's `~0` over to an agent action. An agent republished at a new major
      version needs its constraint raised to match, since agent major versions do
-     not update automatically in workflows. (An earlier run reported that `~0` on
-     a major-1 agent fails the deploy with `(2018) Action was not found, please
-     select a new action.`. The API dry run accepts `~0`, so that failure, if it
-     happens, comes at deploy or release. It wasn't reproduced in this review.)
+     not update automatically in workflows. (A `~0` pin on a major-1 agent is reported
+     to fail the deploy with `(2018) Action was not found, please select a new action.`.
+     The API dry run accepts `~0`, so if that failure happens, it comes at deploy or release.)
    - **Outputs.** A text agent returns a plain string in `response`, read as
      `${data['<action key>.response']}` (there is also a `_reference_links` array
      of `{display, url}`). There is no `.output` segment and no `cs.json.decode()`
@@ -108,11 +107,11 @@ as with plugin `config_id` values.
 ## Gotchas
 
 - **Human-in-the-loop vs. autonomous.** If the agent keeps the "Ask for clarification"
-  tool enabled, it pauses for approval before making changes; those approvals surface
+  tool enabled, it pauses for approval before making changes. Those approvals surface
   under Charlotte AI > Action requests rather than completing automatically. Decide
   with the user whether the agent should be fully autonomous or gated on approval.
 - **Credit consumption.** Each invocation spends Charlotte AI credits. The `Product`
-  condition is what keeps an all-detections trigger from draining credits; set a
+  condition is what keeps an all-detections trigger from draining credits. Set a
   per-action credit limit as a second guard.
 - **Eligibility.** AgentWorks and Charlotte AI credits require a qualifying Falcon
   license and the Charlotte AI credits opt-in; a workflow that invokes an agent will
@@ -131,5 +130,5 @@ CIDs, that is a Falcon Foundry app rather than a standalone workflow. An app-sco
 workflow calls its own agent by the portable alias `id: ai_agents.<agent name>`,
 which the Foundry API resolves per CID at deploy (see the `crowdstrike-falcon-foundry`
 plugin). A standalone Fusion workflow has no app to resolve that alias against, so
-it must use the CID-specific agent action ID discovered above — do not use the
+it must use the CID-specific agent action ID discovered above. Do not use the
 `ai_agents.` alias in a standalone workflow.

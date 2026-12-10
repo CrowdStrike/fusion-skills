@@ -179,6 +179,9 @@ COMMON_TRIGGER_FIELDS = frozenset({
     "Trigger.ObservedTime",
 })
 _EXPRESSION_KEYS = ("cel_expression", "expression")
+# Keys under a loop's for: block whose whole value is an expression: the
+# for-each input array and a while loop's CEL or FQL condition.
+_LOOP_EXPRESSION_KEYS = ("input", "cel_condition", "condition")
 
 # NG-SIEM detection trigger fields that are multivalued (list(string)), confirmed
 # against the search_triggers payload schema. Comparing one to a string literal
@@ -451,7 +454,7 @@ def _validate_action_properties(label, action, issues):
                 "Use the saved credential's real config_id and config_name, or "
                 "ask the user which credential to use."
                 if str(action.get("id", "")) == CROWDSTRIKE_HTTP_REQUEST_ID else
-                "Author the Cloud HTTP Request without a definition_id (leave "
+                "Author this HTTP action without a definition_id (leave "
                 "authentication unset) and configure the credential in the "
                 "Falcon console after deploy."
             )
@@ -1011,7 +1014,8 @@ def _cel_texts(data):
     """Return the CEL text the workflow evaluates, from the parsed YAML.
 
     That is every ${...} span in a string value, plus the whole value of a
-    condition's ``cel_expression``/``expression`` and a loop's ``for.input``.
+    condition's ``cel_expression``/``expression``, a loop's ``for.input``, and
+    a while loop's ``for.cel_condition``/``for.condition``.
     Comments are already gone (yaml.safe_load drops them), and prose outside
     ${...} (a description, an email body) isn't CEL, so neither counts as a
     reference.
@@ -1026,7 +1030,9 @@ def _cel_texts(data):
             for value in node:
                 walk(value, key, parent_key)
         elif isinstance(node, str):
-            if key in _EXPRESSION_KEYS or (key == "input" and parent_key == "for"):
+            if key in _EXPRESSION_KEYS or (
+                parent_key == "for" and key in _LOOP_EXPRESSION_KEYS
+            ):
                 texts.append(node)
             else:
                 texts.extend(_interpolations(node))
@@ -1253,8 +1259,12 @@ def _validate_complex_trigger_fields(trigger, refs, issues):
 
 
 def _trigger_major(trigger):
-    """Return the trigger's pinned major version as an int, or None if unpinned."""
-    m = re.match(r"^~?\s*(\d+)", str(trigger.get("version_constraint") or ""))
+    """Return the trigger's pinned major version as an int, or None if unpinned.
+
+    Reads the first number after any range operator, so ``>=1`` and ``^1`` count
+    as pinned to major 1 rather than as unpinned. Only ``~<major>`` is tested live.
+    """
+    m = re.match(r"^[\s~^>=]*(\d+)", str(trigger.get("version_constraint") or ""))
     return int(m.group(1)) if m else None
 
 
@@ -1272,16 +1282,21 @@ def _validate_trigger_namespace(trigger, refs, issues):
     or ~0, the payload is under Trigger.Category.<...>, and any other namespace
     (Trigger.Detection.*, Trigger.ZeroTrust.*, Trigger.Case.*) fails release.
     Pinned to ~1, it is under the event's own namespace and Trigger.Category.*
-    fails release. The common fields in COMMON_TRIGGER_FIELDS resolve either way.
+    fails release. The common fields in COMMON_TRIGGER_FIELDS, and their
+    subpaths, resolve either way.
     Every case imports and passes the dry run, then fails release.
     """
     if not isinstance(trigger, dict) or trigger.get("type") != "Signal":
         return
     major = _trigger_major(trigger)
     event = trigger.get("event", "")
+    # A common field's subpaths (Trigger.ObservedTime.Hour) resolve like the
+    # field itself (confirmed live), so they aren't a namespace. Category is a
+    # common field too, but its subpaths are the unpinned payload.
     namespaces = {
-        _namespace_of(path) for path, _ in refs
-        if path not in COMMON_TRIGGER_FIELDS and _namespace_of(path)
+        ns for path, _ in refs
+        if (ns := _namespace_of(path))
+        and (ns == "Category" or f"Trigger.{ns}" not in COMMON_TRIGGER_FIELDS)
     }
     if major and "Category" in namespaces:
         issues.append(

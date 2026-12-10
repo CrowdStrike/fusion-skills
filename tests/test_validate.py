@@ -158,11 +158,14 @@ conditions:
         issues = validate.structural_check(str(f))
         assert any(message in i.lower() and i.startswith("ERROR") for i in issues)
 
-    @pytest.mark.parametrize("where", ["cel_expression", "comment"])
+    @pytest.mark.parametrize("where", ["cel_expression", "while_condition", "comment"])
     def test_placeholder_cel_flagged_only_in_an_expression(self, tmp_path, where):
-        """cs.placeholder.new(...) releases, so it must be caught here. A
-        mention in a YAML comment is not an expression."""
-        expr = "cs.placeholder.new('x') == 'x'" if where == "cel_expression" else "data['ip'] != null"
+        """cs.placeholder.new(...) releases, so it must be caught here, in a
+        condition or a while loop's cel_condition. A mention in a YAML comment
+        is not an expression."""
+        placeholder = "cs.placeholder.new('x') == 'x'"
+        expr = placeholder if where == "cel_expression" else "data['ip'] != null"
+        loop_expr = placeholder if where == "while_condition" else "data['ip'] != null"
         note = "  # never ship cs.placeholder.new(...)" if where == "comment" else ""
         f = tmp_path / "placeholder_cel.yaml"
         f.write_text(f"""\
@@ -182,10 +185,24 @@ conditions:
   gate:
     next:
       - Start
+      - Poll
     cel_expression: "{expr}"{note}
+loops:
+  Poll:
+    name: While polling
+    for:
+      input: ""
+      cel_condition: "{loop_expr}"
+      max_iteration_count: 10
+    actions:
+      Seed:
+        id: aabbccdd11223344aabbccdd11223344
+        name: Print data
+        properties:
+          text_data: hi
 """)
         flagged = any("cs.placeholder.new" in i for i in validate.structural_check(str(f)))
-        assert flagged is (where == "cel_expression")
+        assert flagged is (where != "comment")
 
     def test_long_hex_action_id_accepted(self, tmp_path):
         """A real id longer than 32 hex (e.g. an RTR action) is accepted."""
@@ -3398,6 +3415,10 @@ actions:
         ("Investigatable/NGSIEM", "~1", "Trigger.Category.Investigatable.InvestigatableID", True),
         ("Investigatable/NGSIEM", None, "Trigger.SourceEventURL", False),
         ("Investigatable/NGSIEM", "~1", "Trigger.ObservedTime", False),
+        # A common field's subpaths release unpinned too (confirmed live).
+        ("Investigatable/NGSIEM", None, "Trigger.ObservedTime.Hour", False),
+        # A non-tilde pin still counts as pinned.
+        ("Investigatable/NGSIEM", ">=1", "Trigger.Category.Investigatable.InvestigatableID", True),
         ("ZeroTrust/HostScoreChange", "~0", "Trigger.ZeroTrust.HostScoreChange.OverallScore", True),
         ("ZeroTrust/HostScoreChange", None, "Trigger.ZeroTrust.HostScoreChange.OverallScore", True),
         ("ZeroTrust/HostScoreChange", "~0",
@@ -3409,7 +3430,7 @@ actions:
         """Confirmed live on each of these triggers: unpinned and ~0 expose only
         Trigger.Category.* and the common fields, ~1 exposes the event's own
         namespace, and reading the other form fails release."""
-        pin_line = f"  version_constraint: {pin}\n" if pin else ""
+        pin_line = f"  version_constraint: '{pin}'\n" if pin else ""
         f = tmp_path / "ns.yaml"
         f.write_text(f"""\
 # Header
@@ -3487,6 +3508,39 @@ actions:
         value: "{text} ${{data['{ref}']}}"
 """)
         assert not any(i.startswith("ERROR") for i in validate.structural_check(str(f)))
+
+    @pytest.mark.parametrize("key,condition", [
+        ("cel_condition", "data['Trigger.Category.Investigatable.Severity'] > 3"),
+        ("condition", "Trigger.Category.Investigatable.Severity:>3"),
+    ])
+    def test_while_loop_condition_namespace_checked(self, tmp_path, key, condition):
+        """A while loop's CEL or FQL condition is read whole, like for.input."""
+        f = tmp_path / "ns_while.yaml"
+        f.write_text(f"""\
+# Header
+name: Test
+trigger:
+  type: Signal
+  event: Investigatable/NGSIEM
+  version_constraint: ~1
+  next:
+    - Poll
+loops:
+  Poll:
+    name: While severe
+    for:
+      input: ""
+      {key}: "{condition}"
+      max_iteration_count: 10
+    actions:
+      Seed:
+        id: aabbccdd11223344aabbccdd11223344
+        name: Print data
+        properties:
+          text_data: hi
+""")
+        issues = validate.structural_check(str(f))
+        assert any(i.startswith("ERROR") and "Trigger.Category" in i for i in issues)
 
     def test_base_investigatable_namespace_passes(self, tmp_path):
         f = tmp_path / "base_investigatable.yaml"
