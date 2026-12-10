@@ -88,7 +88,7 @@ comes back only under the name you give `column=` and list in `include=`
 | Console editor | Files under 1,000 rows and under 100 MB can be edited in place |
 
 Sources: [Next-Gen SIEM Lookup APIs](https://docs.crowdstrike.com/access?ft:originId=n53826fc),
-[Fusion SOAR actions](https://docs.crowdstrike.com/access?ft:originId=p7d19355), and
+[Falcon Fusion actions](https://docs.crowdstrike.com/access?ft:originId=p7d19355), and
 [Lookup Files](https://docs.crowdstrike.com/access?ft:originId=rdb0abf5).
 
 The 5-files-per-30-seconds limit belongs to the Fusion actions. The API itself
@@ -146,7 +146,7 @@ repositories, upload it to each.
 - **`update_lookup.py` (replace mode) swaps in the whole file.** Rows missing from
   the new file are gone. Labels set on the file are kept.
 - **Fusion workflows can only overwrite lookup files that workflows created**
-  ([Fusion SOAR actions](https://docs.crowdstrike.com/access?ft:originId=p7d19355)).
+  ([Falcon Fusion actions](https://docs.crowdstrike.com/access?ft:originId=p7d19355)).
   A file uploaded with these scripts or in the console can't be the target of a
   workflow's Overwrite lookup file action. Let the workflow create the file it
   maintains, or maintain it with these scripts instead.

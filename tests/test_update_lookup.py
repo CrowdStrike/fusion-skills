@@ -166,11 +166,18 @@ class TestMain:
         assert out["success"] is False
         assert expected in out["error"]
 
-    def test_main_rejects_bad_remote_name_before_upload(self, csv_file, monkeypatch, capsys):
+    @pytest.mark.parametrize("name, extra", [
+        ("remote.txt", []),
+        # An uppercase extension gets the name error, not the CSV-only mode error.
+        ("blocklist.CSV", ["--mode", "append"]),
+    ])
+    def test_main_rejects_bad_remote_name_before_upload(
+        self, csv_file, monkeypatch, capsys, name, extra,
+    ):
         monkeypatch.setattr(update_lookup, "get_ngsiem_client",
                             lambda: pytest.fail("must not call the API"))
         monkeypatch.setattr(sys, "argv", [
-            "update_lookup.py", "--name", "remote.txt", "--file", str(csv_file), "--json",
+            "update_lookup.py", "--name", name, "--file", str(csv_file), "--json", *extra,
         ])
         with pytest.raises(SystemExit) as exc:
             update_lookup.main()

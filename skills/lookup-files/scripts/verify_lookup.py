@@ -37,7 +37,7 @@ from auth import get_ngsiem_client  # pylint: disable=wrong-import-position
 
 # Import create/delete helpers from sibling scripts.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from create_lookup import create_lookup  # pylint: disable=wrong-import-position
+from create_lookup import create_lookup, validate_remote_name  # pylint: disable=wrong-import-position
 from delete_lookup import delete_lookup  # pylint: disable=wrong-import-position
 
 
@@ -59,9 +59,10 @@ def read_probe_row(file_path, column=None):
 
     Picks the requested column, or the first column if none is given. The value
     is what the verification query will look up, so it must exist in the file.
-    Returns (None, None) if the file has no header or no data rows.
+    Returns (None, None) if the file has no header or no data rows. A UTF-8
+    byte order mark is dropped, so the first header is the column name.
     """
-    with open(file_path, newline="", encoding="utf-8") as f:
+    with open(file_path, newline="", encoding="utf-8-sig") as f:
         reader = csv.reader(f)
         try:
             header = next(reader)
@@ -136,6 +137,9 @@ def verify_lookup(file_path, filename=None, column=None, keep=False, timeout=60)
 
 def _verify_probe(file_path, filename, column, keep, timeout):
     """Upload, match, and clean up the same generated name."""
+    ok, msg = validate_remote_name(filename)
+    if not ok:
+        return False, msg
     probe_column, probe_value = read_probe_row(file_path, column)
     if probe_column is None:
         return False, "Could not read a probe value from the CSV (needs a header and one data row)"

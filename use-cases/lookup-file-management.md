@@ -28,7 +28,7 @@ with a Cloud HTTP Request, then `Get lookup file metadata` → condition `lookup
 example for a Scheduled trigger to build it. The Key Actions table says where each ID comes from.
 
 **Only workflow-created files.** A workflow can only overwrite a lookup file that a workflow
-created ([Fusion SOAR actions](https://docs.crowdstrike.com/access?ft:originId=p7d19355)). A file
+created ([Falcon Fusion actions](https://docs.crowdstrike.com/access?ft:originId=p7d19355)). A file
 uploaded with the lookup-files scripts or in the console can't be the target, so let the workflow
 create the file it maintains, as the metadata-check-then-create branch below does.
 

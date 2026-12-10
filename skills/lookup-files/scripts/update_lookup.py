@@ -159,11 +159,13 @@ def main():
     args = parser.parse_args()
 
     key_columns = [c.strip() for c in (args.key_columns or "").split(",") if c.strip()]
-    ok, msg = check_args(args.mode, key_columns, args.ignore_case, args.name)
+    # The name check runs first, so a name like blocklist.CSV gets the
+    # extension error, not the CSV-only mode error.
+    ok, msg = validate_remote_name(args.name)
+    if ok:
+        ok, msg = check_args(args.mode, key_columns, args.ignore_case, args.name)
     if ok:
         ok, msg = validate_file(args.file)
-    if ok:
-        ok, msg = validate_remote_name(args.name)
     if not ok:
         if args.json:
             print(json.dumps({"success": False, "error": msg}, indent=2))

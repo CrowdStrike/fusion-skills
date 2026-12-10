@@ -18,6 +18,12 @@ class TestReadProbeRow:
         assert col == "ip"
         assert val == "10.0.0.1"
 
+    def test_byte_order_mark_is_dropped(self, tmp_path):
+        """Excel's 'CSV UTF-8' adds a BOM. It must not end up in the column name."""
+        f = tmp_path / "l.csv"
+        f.write_text("ip,category\n10.0.0.1,c2\n", encoding="utf-8-sig")
+        assert verify_lookup.read_probe_row(str(f)) == ("ip", "10.0.0.1")
+
     def test_named_column(self, tmp_path):
         f = tmp_path / "l.csv"
         f.write_text("ip,category\n10.0.0.1,c2\n")
@@ -132,6 +138,16 @@ class TestVerifyLookup:
         ok, msg = verify_lookup.verify_lookup(str(f), filename="l.csv")
         assert ok is False
         assert "Upload failed" in msg
+
+    def test_bad_probe_name_rejected_before_upload(self, tmp_path, monkeypatch):
+        """The probe name keeps the local extension, so data.CSV fails locally."""
+        f = tmp_path / "data.CSV"
+        f.write_text("ip\n1.2.3.4\n")
+        monkeypatch.setattr(verify_lookup, "create_lookup",
+                            lambda *a, **k: pytest.fail("must not call the API"))
+        ok, msg = verify_lookup.verify_lookup(str(f))
+        assert ok is False
+        assert ".csv or .json" in msg
 
     def test_no_match_is_failure(self, tmp_path, monkeypatch, fake_credentials):
         f = tmp_path / "l.csv"
