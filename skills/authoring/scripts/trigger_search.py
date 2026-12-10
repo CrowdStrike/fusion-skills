@@ -261,12 +261,14 @@ def search_trigger_fields(category):
     ]
 
 
-# Fields the trigger API advertises but the release validator rejects as an
-# unknown variable (confirmed live). Keyed by category. validate.py carries the
-# matching guards (NGSIEM_REJECTED_TRIGGER_FIELDS, RECON_REJECTED_EDR_FIELDS).
+# Fields the trigger API advertises but release can't use as printed. Keyed by
+# category. NG-SIEM Description is rejected as an unknown variable (confirmed
+# live). validate.py carries the matching guards
+# (NGSIEM_REJECTED_TRIGGER_FIELDS, RECON_REJECTED_EDR_FIELDS).
 # Other list-of-object fields such as MitreAttack are printed as lists to map,
 # not dotted paths, so they aren't listed here. Recon EDRs is listed because
-# mapping it doesn't help: its records are partial or missing on many
+# mapping it doesn't help: its dotted subpaths (EDRs.Email, EDRs.HostName) are
+# rejected at release, and its records are partial or missing on many
 # notifications, so read them with the Get exposed data records action.
 RELEASE_REJECTED_FIELDS = {
     "Investigatable/NGSIEM": frozenset({
@@ -277,11 +279,16 @@ RELEASE_REJECTED_FIELDS = {
     }),
 }
 
-# Where to get a rejected field's data instead, per category.
+# Why each category's listed field isn't usable, and where to get the data.
 RELEASE_REJECTED_HINTS = {
-    "Investigatable/NGSIEM": "Hydrate this from the detection instead.",
+    "Investigatable/NGSIEM": (
+        "NOT release-valid: advertised here but release rejects it as an "
+        "unknown variable. Hydrate this from the detection instead."
+    ),
     "ReconNotification": (
-        "Use the Get exposed data records from a Recon notification action instead."
+        "Unreliable: its records are partial or missing on many notifications, "
+        "and dotted subpaths such as .EDRs.Email are rejected at release. Use "
+        "the Get exposed data records from a Recon notification action instead."
     ),
 }
 
@@ -326,10 +333,7 @@ def _print_fields(category, as_json):
         if line:
             print(f"      {line}")
         if field["path"] in rejected:
-            print(
-                "      NOT release-valid: advertised here but release rejects it "
-                f"as an unknown variable. {hint}".rstrip()
-            )
+            print(f"      {hint}")
     print()
 
 

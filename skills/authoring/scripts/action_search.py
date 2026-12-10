@@ -45,6 +45,10 @@ _CACHE_DIR = os.path.dirname(os.path.realpath(__file__))
 _CACHE_FILE = os.path.join(_CACHE_DIR, ".action_cache.json")
 _CACHE_TTL = 3600  # 1 hour
 
+# The CrowdStrike HTTP Request takes only UseExisting or CreateNew, unlike a
+# vendor HTTP template (validate.py enforces this by the same id).
+CROWDSTRIKE_HTTP_REQUEST_ID = "ad9b77de3da84531b79740e5b4076571"
+
 
 # ── Server-side FQL filtering ──────────────────────────────────────────────
 # The Combined Activities endpoint supports FQL `filter` with these fields:
@@ -486,7 +490,11 @@ def format_action_details(action):
     if is_plugin:
         lines.append("  Plugin      : Yes \u2014 requires config_id in workflow YAML")
 
-    if is_http:
+    if is_http and action.get("id") == CROWDSTRIKE_HTTP_REQUEST_ID:
+        lines.append("  HTTP        : Inline.HTTPRequest. Needs authentication_option "
+                     "UseExisting (with the saved credential's config_id and "
+                     "config_name) or CreateNew (see references/http-actions.md)")
+    elif is_http:
         lines.append("  HTTP        : Inline.HTTPRequest. Set authentication_option "
                      "(see references/http-actions.md); no plugin config_id")
 

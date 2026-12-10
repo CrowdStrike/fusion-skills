@@ -106,12 +106,18 @@ class TestFormatActionDetails:
         assert "Output fields (1)" in output and "completion" in output
         assert "<node>.FaaS.nlpassistantapi.llminvocator_handler.<field>" in output
 
-    def test_vendor_http_template_is_not_a_plugin(self):
-        action = {"id": "x", "name": "Zendesk - List tickets", "vendor": "Zendesk",
+    @pytest.mark.parametrize("action_id,name,vendor,expected", [
+        ("x", "Zendesk - List tickets", "Zendesk", "no plugin config_id"),
+        # UseExisting needs config_id and config_name, which validate.py enforces.
+        ("ad9b77de3da84531b79740e5b4076571", "CrowdStrike HTTP Request",
+         "CrowdStrike", "config_name"),
+    ])
+    def test_http_action_details_name_its_credential(self, action_id, name, vendor, expected):
+        action = {"id": action_id, "name": name, "vendor": vendor,
                   "class": "Inline.HTTPRequest", "namespace": "http_request"}
         output = action_search.format_action_details(action)
         assert "config_id in workflow YAML" not in output
-        assert "authentication_option" in output
+        assert "authentication_option" in output and expected in output
 
     def test_plugin_action_flagged(self):
         action = {

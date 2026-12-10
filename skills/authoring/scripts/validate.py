@@ -464,7 +464,8 @@ def _validate_action_properties(label, action, issues):
                 f"32-char hex config id the user provides."
             )
 
-        _validate_crowdstrike_http_auth(label, action, properties, issues)
+    # Keyed on the action id, so it also covers one authored without class.
+    _validate_crowdstrike_http_auth(label, action, properties, issues)
 
     # Charlotte AI - LLM Completion (compound id, no class): requires a prompt
     # and a model name. Referenced by id only, so match on the plugin prefix.
@@ -994,7 +995,9 @@ def _interpolations(text):
         while i < len(text):
             ch = text[i]
             if quote:
-                if ch == quote:
+                if ch == "\\":
+                    i += 1  # an escaped character can't close the quote
+                elif ch == quote:
                     quote = None
             elif ch in "'\"":
                 quote = ch
@@ -1043,7 +1046,7 @@ def _cel_texts(data):
 
 _QUOTED_TRIGGER_PATH_RE = re.compile(r"data\[\??\s*['\"](Trigger\.[^'\"]+)['\"]\s*\]")
 _BARE_TRIGGER_PATH_RE = re.compile(r"(?<![\w.$'\"\]])(Trigger(?:\.[A-Za-z0-9_#]+)+)(\s*\()?")
-_STRING_LITERAL_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
+_STRING_LITERAL_RE = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 
 
 def _trigger_refs(data):

@@ -471,10 +471,11 @@ app template, not a standalone workflow.
   remove an `end_date` line that's in the past before importing, or the import can
   fail ([Manage Workflows](https://docs.crowdstrike.com/access?ft:originId=bb70fd80)).
 - **Pin.** Most Scheduled exports carry `version_constraint: ~1` on the trigger.
-- **Frequency.** The docs give 1 hour as the shortest schedule
-  ([docs](https://docs.crowdstrike.com/access?ft:originId=a33030655)). A
-  `*/15 * * * *` cron imported in a live probe, so `validate.py` doesn't enforce the
-  limit, but schedule hourly or slower.
+- **Frequency.** The console's shortest interval is **Minutes**, which offers every
+  1 to 30 minutes and turns off **Skip if a previous execution is still in
+  progress** ([Manage Workflows](https://docs.crowdstrike.com/access?ft:originId=bb70fd80)).
+  A `*/15 * * * *` cron imported in a live probe. What a console Minutes schedule
+  exports as is unconfirmed.
 
 **Warning**: Disable scheduled workflows after testing to avoid rate limiting.
 

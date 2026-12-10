@@ -3345,6 +3345,10 @@ actions:
         issues = validate.structural_check(str(f))
         assert any("pinned" in i and "Trigger.Category.*" in i for i in issues)
 
+    @pytest.mark.parametrize("class_line", [
+        "    class: Inline.HTTPRequest\n",
+        "",  # keyed on the action id, so class is optional
+    ], ids=["with-class", "no-class"])
     @pytest.mark.parametrize("auth,flagged", [
         (None, True),
         ("UseExisting\n      config_id: 0123456789abcdef0123456789abcdef\n      config_name: Alerts Read", False),
@@ -3352,7 +3356,9 @@ actions:
         ("UseExisting\n      config_id: 0123456789abcdef0123456789abcdef", True),
         ("CreateNew", False),
     ])
-    def test_crowdstrike_http_request_needs_authentication(self, tmp_path, auth, flagged):
+    def test_crowdstrike_http_request_needs_authentication(
+        self, tmp_path, auth, flagged, class_line
+    ):
         """Without UseExisting/CreateNew it releases, then every run fails
         (confirmed live). UseExisting needs the saved credential's real 32-hex
         config_id and its config_name."""
@@ -3369,8 +3375,7 @@ actions:
   GetAlerts:
     id: ad9b77de3da84531b79740e5b4076571
     name: CrowdStrike HTTP Request
-    class: Inline.HTTPRequest
-    version_constraint: ~1
+{class_line}    version_constraint: ~1
     properties:
 {auth_line}      http_transaction:
         request_http_method: GET
@@ -3506,6 +3511,35 @@ actions:
     properties:
       custom_json:
         value: "{text} ${{data['{ref}']}}"
+""")
+        assert not any(i.startswith("ERROR") for i in validate.structural_check(str(f)))
+
+    @pytest.mark.parametrize("value", [
+        # The escaped quote mustn't end the span's string, or the span runs on
+        # into the prose after it.
+        '${"a\\"b"} see Trigger.Category.Investigatable.Severity docs',
+        # Nor the literal, or its tail is read as a bare path.
+        '${"a\\"b Trigger.Category.Investigatable.Severity"}',
+    ], ids=["span", "literal"])
+    def test_escaped_quote_does_not_end_a_string(self, tmp_path, value):
+        f = tmp_path / "ns_escape.yaml"
+        f.write_text(f"""\
+# Header
+name: Test
+trigger:
+  type: Signal
+  event: Investigatable/NGSIEM
+  version_constraint: ~1
+  next:
+    - Log
+actions:
+  Log:
+    id: 04c59ceb6dff9e6cd89e5f5cf13121ab
+    name: Write to log repo
+    properties:
+      custom_json:
+        value: |-
+          {value}
 """)
         assert not any(i.startswith("ERROR") for i in validate.structural_check(str(f)))
 
