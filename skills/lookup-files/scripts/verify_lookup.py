@@ -33,7 +33,7 @@ import uuid
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "common", "scripts"))
 import _bootstrap  # pylint: disable=wrong-import-position
 _bootstrap.ensure_deps(__file__)  # re-exec via managed venv if deps are missing
-from auth import get_ngsiem_client  # pylint: disable=wrong-import-position
+from auth import get_ngsiem_client, RequestTimedOut  # pylint: disable=wrong-import-position
 
 # Import create/delete helpers from sibling scripts.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -160,7 +160,12 @@ def _verify_probe(file_path, filename, column, keep, timeout):
         )
     finally:
         if not keep:
-            delete_lookup(filename, search_domain="all")
+            try:
+                delete_lookup(filename, search_domain="all")
+            except RequestTimedOut:
+                print(f"  WARNING: deleting the probe '{filename}' timed out, so it may "
+                      "still exist. Check with list_lookups.py --search verify-.",
+                      file=sys.stderr)
 
 
 def main():

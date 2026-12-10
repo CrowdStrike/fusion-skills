@@ -18,7 +18,7 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "common", "scripts"))
 import _bootstrap  # pylint: disable=wrong-import-position
 _bootstrap.ensure_deps(__file__)  # re-exec via managed venv if deps are missing
-from auth import get_ngsiem_client  # pylint: disable=wrong-import-position
+from auth import get_ngsiem_client, raise_if_timed_out, RequestTimedOut  # pylint: disable=wrong-import-position
 
 # Fix Windows console encoding
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -29,9 +29,13 @@ DOMAIN_CHOICES = ["all", "falcon", "third-party", "dashboards", "parsers-reposit
 def delete_lookup(filename, search_domain="all"):
     """
     Delete a lookup file. Returns (success, message).
+
+    Raises RequestTimedOut when the delete request timed out, since the file
+    may have been deleted anyway.
     """
     client = get_ngsiem_client()
     resp = client.delete_lookup_file(filename=filename, search_domain=search_domain)
+    raise_if_timed_out(resp)
 
     body = resp["body"] if isinstance(resp, dict) else resp
     if isinstance(body, dict):
@@ -86,20 +90,31 @@ def main():
             print("  Cancelled.")
             sys.exit(0)
 
-    success, message = delete_lookup(args.name, search_domain=args.domain)
+    unknown = False
+    try:
+        success, message = delete_lookup(args.name, search_domain=args.domain)
+    except RequestTimedOut:
+        success, unknown = False, True
+        message = (f"the delete request for '{args.name}' timed out, so it may or may "
+                   "not be deleted. Check with list_lookups.py --search before "
+                   "deleting again.")
 
     if args.json:
-        print(json.dumps({
+        result = {
             "success": success,
             "filename": args.name,
             "domain": args.domain,
             "message": message,
-        }, indent=2))
+        }
+        if unknown:
+            result["status"] = "unknown"
+        print(json.dumps(result, indent=2))
+    elif unknown:
+        print(f"  UNKNOWN: {message}", file=sys.stderr)
+    elif success:
+        print(f"\n  {message}\n")
     else:
-        if success:
-            print(f"\n  {message}\n")
-        else:
-            print(f"  FAILED: {message}", file=sys.stderr)
+        print(f"  FAILED: {message}", file=sys.stderr)
 
     if not success:
         sys.exit(1)

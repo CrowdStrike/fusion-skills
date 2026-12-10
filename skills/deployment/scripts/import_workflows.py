@@ -38,7 +38,7 @@ sys.path.insert(
 import _bootstrap  # pylint: disable=wrong-import-position
 _bootstrap.ensure_deps(__file__)  # re-exec via managed venv if deps are missing
 import yaml  # pylint: disable=wrong-import-position
-from auth import get_client  # pylint: disable=wrong-import-position
+from auth import get_client, raise_if_timed_out, RequestTimedOut  # pylint: disable=wrong-import-position
 
 # The validator lives in the sibling authoring skill. Add its scripts directory
 # (../../authoring/scripts) to sys.path so validate_file is importable.
@@ -62,6 +62,20 @@ from export_workflow import export_definition, export_draft  # pylint: disable=w
 # Fix Windows console encoding
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
+IMPORT_UNKNOWN = "IMPORT UNKNOWN"
+REPLACE_UNKNOWN = "REPLACE UNKNOWN"
+# Carried in --json output: the request timed out, so the CID's state isn't known.
+UNKNOWN_MESSAGES = {
+    IMPORT_UNKNOWN: (
+        "The import request timed out, so the definition may or may not have been "
+        "created. Check with query_workflows.py --check-name before importing again."
+    ),
+    REPLACE_UNKNOWN: (
+        "--replace timed out deleting the existing definition, so it may or may not "
+        "still exist, and nothing was imported. Check with query_workflows.py "
+        "--check-name before re-running."
+    ),
+}
 REFUSED_ENABLED = "REFUSED (ENABLED)"
 REFUSED_DRAFT = "REFUSED (DRAFT)"
 # Carried in --json output, so a caller reading only stdout learns why.
@@ -163,9 +177,11 @@ def delete_definition_by_id(wf_id):
     attempt. (True update-in-place via the PUT endpoint is not usable — it
     returns an opaque 500 on every payload variant — so delete-then-reimport is
     the supported way to iterate; the tradeoff is a new definition ID each time.)
+    Raises RequestTimedOut when the delete request timed out.
     """
     try:
         resp = get_client().delete_definitions(ids=[wf_id])
+        raise_if_timed_out(resp)
         status = resp.get("status_code")
         body = resp["body"]
         errors = body.get("errors", [])
@@ -184,10 +200,13 @@ def import_file(file_path):
 
     FalconPy returns the new definition in body["resources"]; the API response
     shape is the standard {body: {resources: [...], errors: [...]}} envelope.
+    Raises RequestTimedOut when the import request timed out, since the
+    definition may have been created anyway.
     """
     try:
         client = get_client()
         resp = client.import_definition(data_file=file_path)
+        raise_if_timed_out(resp)
         status = resp.get("status_code")
         body = resp["body"]
         errors = body.get("errors", [])
@@ -262,6 +281,8 @@ def _prepare_name(wf_name, existing_names, replace, force_enabled, discard_draft
                                           force_enabled, discard_draft)
         except ReplaceRefused as refused:
             return refused.status, []
+        except RequestTimedOut:
+            return REPLACE_UNKNOWN, []
         return ("REPLACE FAILED", []) if backups is None else (None, backups)
     if dups:
         for d in dups:
@@ -303,7 +324,11 @@ def _import_single_file(fp, existing_names, skip_validate, replace=False,
         if status:
             return basename, status, None
 
-    ok, msg, wf_id = import_file(fp)
+    try:
+        ok, msg, wf_id = import_file(fp)
+    except RequestTimedOut as exc:
+        _report_import_timeout(exc, wf_name or basename, backups)
+        return basename, IMPORT_UNKNOWN, None
     if ok:
         print(f"    Imported — ID: {wf_id}")
         if backups:
@@ -343,7 +368,16 @@ def _delete_for_replace(wf_name, exact, existing_names, force_enabled=False,
             _restore_backups(wf_name, backups, existing_names)
             raise ReplaceRefused(REFUSED_ENABLED)
         print(f"    REPLACE: deleting existing '{wf_name}' (ID: {dup_id})")
-        ok, msg = delete_definition_by_id(dup_id)
+        try:
+            ok, msg = delete_definition_by_id(dup_id)
+        except RequestTimedOut as exc:
+            path = _save_backup(export)
+            print(f"    REPLACE UNKNOWN: deleting {dup_id} timed out ({exc}), so it may "
+                  "or may not still exist. Nothing was imported. Check with "
+                  f"query_workflows.py --check-name \"{wf_name}\" before re-running. "
+                  f"Its export is saved at {path}")
+            _restore_backups(wf_name, backups, existing_names)
+            raise
         if not ok:
             print(f"    REPLACE FAILED: could not delete existing definition: {msg}")
             _restore_backups(wf_name, backups, existing_names)
@@ -355,6 +389,18 @@ def _delete_for_replace(wf_name, exact, existing_names, force_enabled=False,
             existing_names.pop(wf_name.lower())
         backups.append((dup_id, export))
     return backups
+
+
+def _report_import_timeout(exc, wf_name, backups):
+    """Explain an import that timed out, and keep (don't restore) what --replace deleted."""
+    print(f"    IMPORT UNKNOWN: the import request timed out ({exc}), so the "
+          "definition may or may not have been created. Check with "
+          f"query_workflows.py --check-name \"{wf_name}\" before importing again.")
+    # Restoring now could leave two copies if the import went through.
+    for old_id, backup in backups:
+        path = _save_backup(backup)
+        print(f"    NOT RESTORED: {old_id} was deleted by --replace. If the new "
+              f"definition isn't there, re-import its backup from {path}")
 
 
 def _report_import_failure(msg):
@@ -414,18 +460,28 @@ def _backup_definitions(defs, discard_draft=False):
     return backups
 
 
+def _save_backup(backup_yaml):
+    """Write an export to a temp file and return its path."""
+    with tempfile.NamedTemporaryFile(
+        "w", suffix=".yaml", prefix="fusion-replace-backup-", delete=False, encoding="utf-8"
+    ) as fh:
+        fh.write(backup_yaml)
+        return fh.name
+
+
 def _restore_backup(backup_yaml, old_id):
     """Re-import an exported definition that --replace deleted. The restored
     copy gets a new ID and is not enabled. If the restore fails too, keep the
     export on disk (it is a raw export, so it can hold recipients and
     credential config names; delete it once recovered). Return the new ID, or
     None if restoration failed."""
-    with tempfile.NamedTemporaryFile(
-        "w", suffix=".yaml", prefix="fusion-replace-backup-", delete=False, encoding="utf-8"
-    ) as fh:
-        fh.write(backup_yaml)
-        path = fh.name
-    ok, msg, wf_id = import_file(path)
+    path = _save_backup(backup_yaml)
+    try:
+        ok, msg, wf_id = import_file(path)
+    except RequestTimedOut as exc:
+        print(f"    RESTORE UNKNOWN: re-importing {old_id} timed out ({exc}), so it may "
+              f"or may not be back. Check before re-importing the backup at {path}")
+        return None
     if ok:
         os.remove(path)
         print(f"    RESTORED previous version (new ID: {wf_id}, was {old_id}). It is "
@@ -442,6 +498,7 @@ def _print_summary(results):
     duplicates = [r for r in results if r[1] == "DUPLICATE"]
     refused = [r for r in results if r[1] in REFUSAL_MESSAGES]
     failed = [r for r in results if "FAILED" in r[1]]
+    unknown = [r for r in results if r[1] in UNKNOWN_MESSAGES]
 
     if imported:
         print(f"  Imported ({len(imported)}):")
@@ -463,7 +520,12 @@ def _print_summary(results):
         for name, status, _ in failed:
             print(f"    {name}: {status}")
 
-    return 1 if failed or duplicates or refused else 0
+    if unknown:
+        print(f"  Unknown — request timed out ({len(unknown)}):")
+        for name, status, _ in unknown:
+            print(f"    {name}: {status}")
+
+    return 1 if failed or duplicates or refused or unknown else 0
 
 
 def main():
@@ -546,6 +608,8 @@ def main():
             entry = {"file": name, "status": status, "definition_id": wf_id}
             if status in REFUSAL_MESSAGES:
                 entry["message"] = REFUSAL_MESSAGES[status]
+            elif status in UNKNOWN_MESSAGES:
+                entry["message"] = UNKNOWN_MESSAGES[status]
             entries.append(entry)
         print(json.dumps(entries))
     if exit_code:

@@ -6,6 +6,7 @@ import sys
 import pytest
 
 import delete_lookup
+from conftest import READ_TIMEOUT
 
 
 class TestDeleteLookup:
@@ -98,3 +99,37 @@ class TestMain:
         output = json.loads(capsys.readouterr().out)
         assert output["success"] is True
         assert output["filename"] == "test.csv"
+
+
+class TestDeleteTimeout:
+    """A timed-out delete may still have removed the file."""
+
+    @staticmethod
+    def _client(resp):
+        return type("Mock", (), {"delete_lookup_file": lambda self, **kw: resp})()
+
+    def test_delete_lookup_raises_on_timeout(self, monkeypatch, fake_credentials):
+        monkeypatch.setattr(delete_lookup, "get_ngsiem_client", lambda: self._client(READ_TIMEOUT))
+        with pytest.raises(delete_lookup.RequestTimedOut):
+            delete_lookup.delete_lookup("test.csv")
+
+    def test_main_json_reports_unknown_and_how_to_check(self, monkeypatch, fake_credentials, capsys):
+        monkeypatch.setattr(delete_lookup, "get_ngsiem_client", lambda: self._client(READ_TIMEOUT))
+        monkeypatch.setattr(sys, "argv", ["delete_lookup.py", "--name", "test.csv",
+                                          "--confirm", "--json"])
+        with pytest.raises(SystemExit) as exc:
+            delete_lookup.main()
+        assert exc.value.code == 1
+        out = json.loads(capsys.readouterr().out)
+        assert out["success"] is False
+        assert out["status"] == "unknown"
+        assert "may or may not be deleted" in out["message"]
+        assert "list_lookups.py" in out["message"]
+
+    def test_main_text_says_unknown_not_failed(self, monkeypatch, fake_credentials, capsys):
+        monkeypatch.setattr(delete_lookup, "get_ngsiem_client", lambda: self._client(READ_TIMEOUT))
+        monkeypatch.setattr(sys, "argv", ["delete_lookup.py", "--name", "test.csv", "--confirm"])
+        with pytest.raises(SystemExit):
+            delete_lookup.main()
+        err = capsys.readouterr().err
+        assert "UNKNOWN" in err and "FAILED" not in err
