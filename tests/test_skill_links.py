@@ -1,4 +1,4 @@
-"""Links in SKILL.md files and use cases must resolve.
+"""Links in skill markdown (SKILL.md and references) and use cases must resolve.
 
 Assistants other than Claude Code install each skill as its own package, and
 awesome-copilot's valid-refs check rejects links that leave the skill directory
