@@ -72,8 +72,10 @@ trigger:
     event: Investigatable/NGSIEM          # REQUIRED — the trigger category (--events)
     type: Signal                          # always 'Signal' for event triggers
     version_constraint: ~1
-    # A Signal trigger is identified by 'event' + 'name'. Omitting 'event' fails
-    # import with code 2003 'unknown trigger event named '. Do not add a hex id.""",
+    # 'event' identifies the trigger; 'name' is a display label. Omitting
+    # 'event' fails import with code 2003 'unknown trigger event named '. Do not
+    # add a hex id. The pin picks the field namespace: ~1 exposes
+    # Trigger.Detection.* (as --fields prints); unpinned exposes Trigger.Category.*.""",
     },
     "Scheduled": {
         "description": (
@@ -94,28 +96,6 @@ trigger:
         end_date: ""                # empty unless bounding the end
         tz: Etc/UTC                 # timezone
         skip_concurrent: true       # skip a run if the previous one is still going""",
-    },
-    "SubModel": {
-        "description": (
-            "Fires when this workflow is invoked by another workflow (chaining). "
-            "The parent calls it via an 'Execute workflow' action, passing "
-            "parameters that become trigger data."
-        ),
-        "yaml_example": """\
-trigger:
-    next:
-        - FirstActionName
-    name: SubModel
-    parameters:
-        $schema: https://json-schema.org/draft-07/schema
-        properties:
-            my_param:
-                type: string
-                title: My Parameter
-        required:
-            - my_param
-        type: object
-    type: SubModel""",
     },
     "Inbound webhook": {
         "description": (
@@ -228,14 +208,16 @@ def _field_is_array(field):
 
 
 def _flatten_trigger_fields(fields, prefix=""):
-    """Flatten a trigger's recursive fields[] tree into (path, type, display, array) rows.
+    """Flatten a trigger's fields[] tree into (path, type, display, array) rows.
 
     Top-level field `name` values are already fully-qualified dotted paths
-    (e.g. ``Trigger.Detection.DetectionID``). Nested `fields[]` children carry
-    only a relative `name` (e.g. ``Tactic`` under ``Trigger.Detection.MitreAttack``),
-    so those are joined onto the parent path with a dot. The fourth tuple element
-    is an array marker: "list" when the field is a confirmed list (API `multiple`
-    flag), "list?" when inferred from a plural name, or "" for a scalar.
+    (e.g. ``Trigger.Detection.DetectionID``). A field with children has catalog
+    type ``complex`` and is a list of objects (``Trigger.Detection.MitreAttack``
+    holds ``Tactic`` and ``Technique``). Release rejects a dotted path into one
+    (``Trigger.Detection.MitreAttack.Tactic``), so it's emitted as one row with
+    marker "objects" and its child keys in the display column. The fourth
+    element is otherwise "list" for a confirmed list (API `multiple` flag),
+    "list?" when inferred from a plural name, or "" for a scalar.
     """
     rows = []
     for field in fields or []:
@@ -243,7 +225,8 @@ def _flatten_trigger_fields(fields, prefix=""):
         path = f"{prefix}.{name}" if prefix else name
         children = field.get("fields")
         if children:
-            rows.extend(_flatten_trigger_fields(children, path))
+            keys = ", ".join(c.get("name", "") for c in children)
+            rows.append((path, field.get("type") or "complex", f"list of {{{keys}}}", "objects"))
         else:
             is_array, certain = _field_is_array(field)
             marker = ("list" if certain else "list?") if is_array else ""
@@ -278,27 +261,34 @@ def search_trigger_fields(category):
     ]
 
 
-# Fields the trigger API advertises but the release validator rejects as an
-# unknown variable (confirmed live). Keyed by category. validate.py carries the
-# matching guards (NGSIEM_REJECTED_TRIGGER_FIELDS, NGSIEM_REJECTED_MITRE_FIELDS,
-# RECON_REJECTED_EDR_FIELDS) that flag a workflow using them.
+# Fields the trigger API advertises but release can't use as printed. Keyed by
+# category. NG-SIEM Description is rejected as an unknown variable (confirmed
+# live). validate.py carries the matching guards
+# (NGSIEM_REJECTED_TRIGGER_FIELDS, RECON_REJECTED_EDR_FIELDS).
+# Other list-of-object fields such as MitreAttack are printed as lists to map,
+# not dotted paths, so they aren't listed here. Recon EDRs is listed because
+# mapping it doesn't help: its dotted subpaths (EDRs.Email, EDRs.HostName) are
+# rejected at release, and its records are partial or missing on many
+# notifications, so read them with the Get exposed data records action.
 RELEASE_REJECTED_FIELDS = {
     "Investigatable/NGSIEM": frozenset({
         "Trigger.Detection.Description",
-        "Trigger.Detection.MitreAttack.Tactic",
-        "Trigger.Detection.MitreAttack.Technique",
     }),
     "ReconNotification": frozenset({
-        "Trigger.ReconNotification.EDRs.Email",
-        "Trigger.ReconNotification.EDRs.HostName",
+        "Trigger.ReconNotification.EDRs",
     }),
 }
 
-# Where to get a rejected field's data instead, per category.
+# Why each category's listed field isn't usable, and where to get the data.
 RELEASE_REJECTED_HINTS = {
-    "Investigatable/NGSIEM": "Hydrate this from the detection instead.",
+    "Investigatable/NGSIEM": (
+        "NOT release-valid: advertised here but release rejects it as an "
+        "unknown variable. Hydrate this from the detection instead."
+    ),
     "ReconNotification": (
-        "Use the Get exposed data records from a Recon notification action instead."
+        "Unreliable: its records are partial or missing on many notifications, "
+        "and dotted subpaths such as .EDRs.Email are rejected at release. Use "
+        "the Get exposed data records from a Recon notification action instead."
     ),
 }
 
@@ -316,7 +306,13 @@ def _print_fields(category, as_json):
         )
         return
     print(f"\nPayload fields for '{category}' ({len(fields)}):\n")
-    print("  Reference any of these downstream as ${data['<path>']}.")
+    print("  Reference any of these downstream as ${data['<path>']}. These are the")
+    print("  paths of a trigger pinned to version_constraint ~1; an unpinned trigger")
+    print("  exposes the same data under Trigger.Category.* instead.")
+    print(
+        "  Fields marked (list of objects) can't be read with a dotted path: map\n"
+        "  them, e.g. data['<path>'].map(x, x.<key>) or .exists(x, x.<key> == '...').\n"
+    )
     print(
         "  Fields marked (list) or (list?) are multivalued: gate with "
         ".size() > 0 (not != ''),\n  and index an element with [0] "
@@ -330,16 +326,14 @@ def _print_fields(category, as_json):
         array_note = {
             "list": "  (list)",
             "list?": "  (list?)",
+            "objects": "  (list of objects)",
         }.get(field.get("array", ""), "")
         meta = field["type"] + (f" — {field['display']}" if field["display"] else "")
         line = (meta.strip() + array_note).strip()
         if line:
             print(f"      {line}")
         if field["path"] in rejected:
-            print(
-                "      NOT release-valid: advertised here but release rejects it "
-                f"as an unknown variable. {hint}".rstrip()
-            )
+            print(f"      {hint}")
     print()
 
 

@@ -42,13 +42,30 @@ PLACEHOLDER_PATTERN = re.compile(r"PLACEHOLDER_[A-Z_]+")
 # (PLACEHOLDER_*, VIRUSTOTAL_CONFIG_ID) and anything with punctuation or spaces,
 # which is what this check is really guarding against.
 ACTION_ID_PATTERN = re.compile(r"^[0-9a-z]+([_~][0-9a-z]+)*$")
+# The JSON model's placeholder activity uses id "placeholder", which matches the
+# pattern above, imports, and passes the dry run, then fails release (confirmed
+# live). cs.placeholder.new(...) in a condition releases and so ships unnoticed.
+PLACEHOLDER_ACTION_IDS = {"placeholder"}
+PLACEHOLDER_CEL_PATTERN = re.compile(r"\bcs\.placeholder\.new\s*\(")
 # A real credential config id (HTTP action definition_id) is exactly 32 hex
 # chars, e.g. 7227ab386bd646c18b27716e8fff8d26. Anything else — an
 # ALL_CAPS_UNDERSCORE token or a PLACEHOLDER_* — is a placeholder that imports
 # as a broken reference.
 CREDENTIAL_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 DATA_REF_PATTERN = re.compile(r"\$\{data\[")
-VALID_TRIGGER_TYPES = {"On demand", "Signal", "Scheduled", "SubModel", "Inbound webhook"}
+# A Scheduled trigger's start_date/end_date, as console exports write them.
+SCHEDULE_DATE_PATTERN = re.compile(r"^\d{2}-\d{2}-\d{4}$")
+VALID_TRIGGER_TYPES = {"On demand", "Signal", "Scheduled", "Inbound webhook"}
+# SubModel is the loop-internal trigger in the JSON model. A workflow with
+# `trigger.type: SubModel` passes import and the API dry run, then fails release
+# (confirmed live). A child workflow called from another uses On demand.
+LOOP_ONLY_TRIGGER_TYPE = "SubModel"
+SUBMODEL_TRIGGER_ERROR = (
+    "ERROR: 'SubModel' is the loop-internal trigger, not a workflow trigger. It "
+    "imports and passes the dry run, then fails release. A workflow called from "
+    "another workflow uses an 'On demand' trigger, and Fusion offers it as an "
+    "action to the caller."
+)
 
 # Wrong ways to reference runtime data that a weaker model reaches for. The
 # correct forms are ${data['<node>.<field>']} and the null-safe
@@ -125,33 +142,46 @@ NGSIEM_REJECTED_TRIGGER_FIELDS = (
     "Trigger.Detection.Description",
 )
 
-# MITRE ATT&CK fields that trigger discovery (search_triggers, surfaced by
-# trigger_search.py --fields) advertises on the NG-SIEM Signal trigger, yet the
-# release validator rejects them as `unknown variable "..."` (confirmed live).
-# MITRE tactics/techniques are not on the NG-SIEM trigger payload at release
-# time; source them from the hydrated detection instead.
-NGSIEM_REJECTED_MITRE_FIELDS = (
-    "Trigger.Detection.MitreAttack.Tactic",
-    "Trigger.Detection.MitreAttack.Technique",
-)
-
 # Exposed data record fields that trigger discovery advertises on the Recon
 # notification trigger, yet release rejects as `unknown variable "..."`
 # (confirmed live). EDRs is a list of records, and it is partial or missing on
 # many notifications anyway; read records with the Get exposed data records
-# action instead.
+# action instead. The generic list-of-objects check skips this parent so the
+# two messages don't contradict each other.
 RECON_EVENT = "ReconNotification"
+RECON_EDRS_FIELD = "Trigger.ReconNotification.EDRs"
 RECON_REJECTED_EDR_FIELDS = (
     "Trigger.ReconNotification.EDRs.Email",
     "Trigger.ReconNotification.EDRs.HostName",
 )
 
-# The EPP-detection payload namespace. NG-SIEM detections (event:
-# Investigatable/NGSIEM) do NOT expose Trigger.Category.Investigatable.* — that
-# path resolves only on the base EPP trigger (event: Investigatable). Referencing
-# it on the NG-SIEM trigger imports cleanly but release rejects every reference as
-# an "unknown variable" (confirmed live). NG-SIEM uses Trigger.Detection.* instead.
-NGSIEM_REJECTED_NAMESPACE = "Trigger.Category.Investigatable"
+# A Signal trigger's version_constraint picks its payload namespace (confirmed
+# live on NG-SIEM, EPP, Identity, Zero Trust, Case, Workflow execution, Audit
+# event, Phishing email, and Host state triggers). Unpinned or ~0, the fields
+# are under Trigger.Category.<...>. Pinned to ~1, they are under the event's
+# own namespace: Trigger.Detection.*, Trigger.ZeroTrust.*, Trigger.Case.*, and
+# so on. Reading the other form imports and passes the dry run, then release
+# rejects it as an unknown variable.
+TRIGGER_CATEGORY_NAMESPACE = "Trigger.Category."
+
+# Fields every trigger in the catalog carries, two segments deep. They resolve
+# on unpinned, ~0, and ~1 triggers alike (confirmed live on NG-SIEM, Zero Trust,
+# and Case). Regenerate from search_triggers: every top-level field name with
+# exactly one dot.
+COMMON_TRIGGER_FIELDS = frozenset({
+    "Trigger.ID",
+    "Trigger.Category",
+    "Trigger.CID",
+    "Trigger.Name",
+    "Trigger.SourceEventID",
+    "Trigger.SourceEventURL",
+    "Trigger.SpecVersion",
+    "Trigger.ObservedTime",
+})
+_EXPRESSION_KEYS = ("cel_expression", "expression")
+# Keys under a loop's for: block whose whole value is an expression: the
+# for-each input array and a while loop's CEL or FQL condition.
+_LOOP_EXPRESSION_KEYS = ("input", "cel_condition", "condition")
 
 # NG-SIEM detection trigger fields that are multivalued (list(string)), confirmed
 # against the search_triggers payload schema. Comparing one to a string literal
@@ -184,6 +214,11 @@ _NGSIEM_ARRAY_STRING_CMP_RE = re.compile(
 # Its id always begins with this Charlotte AI plugin prefix; the segment after
 # the underscore identifies the LLM Completion operation.
 CHARLOTTE_LLM_ID_PREFIX = "bdfecafafdb44919a458fcf51d6b93a7_"
+
+# The CrowdStrike HTTP Request calls the Falcon platform API and requires a
+# credential. (The Cloud HTTP Request, 1ba474f407d9228fc8fa02cdce8ae8ef, can be
+# authored credential-less.)
+CROWDSTRIKE_HTTP_REQUEST_ID = "ad9b77de3da84531b79740e5b4076571"
 
 # The built-in "Send email" action. It has no class and is referenced by id, so
 # match on the id. Its recipient list property is `to`.
@@ -266,7 +301,9 @@ def preflight_check(file_path):
         trig = parsed.get("trigger")
         if isinstance(trig, dict):
             ttype = trig.get("type")
-            if ttype and ttype not in VALID_TRIGGER_TYPES:
+            if ttype == LOOP_ONLY_TRIGGER_TYPE:
+                issues.append(SUBMODEL_TRIGGER_ERROR)
+            elif ttype and ttype not in VALID_TRIGGER_TYPES:
                 issues.append(
                     f"ERROR: Invalid trigger type '{ttype}'. Must be one of: "
                     f"{', '.join(sorted(VALID_TRIGGER_TYPES))} (note the space in "
@@ -314,6 +351,12 @@ def _validate_action(label, action, issues):
             f"ERROR: Action '{label}' has a fake id '{action['id']}' "
             f"(all-same-character). Run action_search.py to get the real ID."
         )
+    elif str(action["id"]).lower() in PLACEHOLDER_ACTION_IDS:
+        issues.append(
+            f"ERROR: Action '{label}' has the placeholder id '{action['id']}'. It "
+            f"imports and passes the dry run, then fails release. Run "
+            f"action_search.py to get the real ID."
+        )
     if "name" not in action:
         issues.append(f"ERROR: Action '{label}' missing required 'name' field")
     if "class" in action and "version_constraint" not in action:
@@ -323,6 +366,45 @@ def _validate_action(label, action, issues):
             f"~0 if it has none; see action_search.py --details <id>)"
         )
     _validate_action_properties(label, action, issues)
+
+
+def _validate_crowdstrike_http_auth(label, action, properties, issues):
+    """Check a CrowdStrike HTTP Request's credential reference."""
+    if str(action.get("id", "")) != CROWDSTRIKE_HTTP_REQUEST_ID:
+        return
+    # The CrowdStrike HTTP Request takes only UseExisting or CreateNew.
+    # Authored with none, it imports and releases, then every run fails
+    # with 'The value provided for "Authentication" is not one of the
+    # allowed values' (confirmed live). Only the Cloud HTTP Request can be
+    # authored credential-less.
+    auth_option = properties.get("authentication_option")
+    if auth_option not in ("UseExisting", "CreateNew"):
+        issues.append(
+            f"ERROR: CrowdStrike HTTP Request '{label}' has no "
+            f"authentication_option. This action takes only 'UseExisting' "
+            f"(with the user's config_id and config_name) or 'CreateNew'. "
+            f"Without one it releases, then every run fails. Ask the user "
+            f"which saved credential to use. See references/http-actions.md."
+        )
+    # A saved credential is referenced by its 32-hex config_id and its
+    # config_name (console exports of a CrowdStrike HTTP Request with Use
+    # existing carry both). A made-up id imports as a broken reference.
+    if auth_option == "UseExisting":
+        config_id = properties.get("config_id")
+        if not CREDENTIAL_ID_PATTERN.match(str(config_id or "")):
+            issues.append(
+                f"ERROR: CrowdStrike HTTP Request '{label}' uses "
+                f"'UseExisting' but its config_id '{config_id}' isn't a "
+                f"32-char hex credential id. Use the saved credential's real "
+                f"config_id, or ask the user which credential to use. Never "
+                f"invent one. See references/http-actions.md."
+            )
+        if not str(properties.get("config_name") or "").strip():
+            issues.append(
+                f"ERROR: CrowdStrike HTTP Request '{label}' uses "
+                f"'UseExisting' but has no config_name. Set it to the saved "
+                f"credential's name. See references/http-actions.md."
+            )
 
 
 def _validate_action_properties(label, action, issues):
@@ -368,14 +450,22 @@ def _validate_action_properties(label, action, issues):
         if definition_id is not None and not CREDENTIAL_ID_PATTERN.match(
             str(definition_id)
         ):
+            fix = (
+                "Use the saved credential's real config_id and config_name, or "
+                "ask the user which credential to use."
+                if str(action.get("id", "")) == CROWDSTRIKE_HTTP_REQUEST_ID else
+                "Author this HTTP action without a definition_id (leave "
+                "authentication unset) and configure the credential in the "
+                "Falcon console after deploy."
+            )
             issues.append(
                 f"ERROR: HTTP action '{label}' has a placeholder definition_id "
-                f"'{definition_id}'. Author the HTTP action WITHOUT a "
-                f"definition_id (leave authentication unset) and configure the "
-                f"credential in the Falcon console after deploy; only set "
-                f"definition_id to a real 32-char hex config id the user "
-                f"provides."
+                f"'{definition_id}'. {fix} Only set definition_id to a real "
+                f"32-char hex config id the user provides."
             )
+
+    # Keyed on the action id, so it also covers one authored without class.
+    _validate_crowdstrike_http_auth(label, action, properties, issues)
 
     # Charlotte AI - LLM Completion (compound id, no class): requires a prompt
     # and a model name. Referenced by id only, so match on the plugin prefix.
@@ -539,8 +629,9 @@ def _check_alert_population_query(label, config, issues):
             f"can silently return nothing — do NOT use an Event Query. Use a "
             f"CrowdStrike HTTP Request (Inline.HTTPRequest) to "
             f"/alerts/queries/alerts/v2 with FQL severity_name:'High' and a "
-            f"created_timestamp bound (tenant-authenticated, no credential "
-            f"config). Enriching a detection the workflow already holds "
+            f"created_timestamp bound. It needs a console credential "
+            f"(authentication_option UseExisting or CreateNew). Enriching a "
+            f"detection the workflow already holds "
             f"(Ngsiem.alert.id=?id) stays an Event Query. See "
             f"references/event-query-vs-api.md."
         )
@@ -613,14 +704,19 @@ def _validate_next_refs(label, action, all_labels, issues):
 
 
 def _validate_conditions(conditions, issues):
-    """Check that each condition node carries a match expression or an ``else``.
+    """Check that each condition node carries a match expression.
 
-    Every entry under ``conditions`` is an exclusive-gateway outgoing flow. The
-    release-time validator rejects any flow that has neither a match expression
-    (``cel_expression`` / ``expression``) nor an ``else`` branch — the error
-    reads "exclusive gateway ... has no condition set and is not marked as
-    default". Import and API validation do not catch this, so flag it here to
-    avoid a failed release.
+    Every entry under ``conditions`` is an exclusive-gateway outgoing flow, and
+    each needs a ``cel_expression`` or ``expression``. ``else`` only adds the
+    condition's no-match branch. Two failures, neither caught by import or the
+    API dry run:
+
+    * No expression and no ``else``: release fails with "exclusive gateway ...
+      has no condition set and is not marked as default".
+    * An ``else`` but no expression: the definition imports, and then the
+      workflow list API fails for every caller in the CID ("encountered a
+      default flow but the previous condition was not found") until it is
+      deleted (confirmed live).
 
     A node-level ``default: true`` does NOT satisfy the requirement: the release
     API does not honor it (verified live against the tenant — a bare
@@ -636,17 +732,26 @@ def _validate_conditions(conditions, issues):
             continue
         has_expression = bool(cond.get("cel_expression") or cond.get("expression"))
         has_else = bool(cond.get("else"))
-        if not has_expression and not has_else:
+        if has_else and not has_expression:
             issues.append(
-                f"ERROR: Condition '{label}' has neither a match expression "
-                f"('cel_expression'/'expression') nor an 'else:' branch. Release "
-                f"fails with \"exclusive gateway ... has no condition set and is "
-                f"not marked as default\". A node-level 'default: true' does NOT "
-                f"satisfy this — the release API does not honor it (a bare "
-                f"'default: true' pass-through node fails release). A gated branch "
-                f"needs a 'cel_expression'/'expression'; its no-match fallthrough "
-                f"goes in 'else:', which becomes the gateway's default flow. To "
-                f"fan out, list branch targets directly in the source node's 'next:'."
+                f"ERROR: Condition '{label}' has an 'else:' branch but no match "
+                f"expression ('cel_expression'/'expression'). Import and the dry "
+                f"run accept it, but the definition then breaks the workflow list "
+                f"API for the whole CID (\"encountered a default flow but the "
+                f"previous condition was not found\") until it is deleted. Give "
+                f"the condition a 'cel_expression'; 'else:' only adds its "
+                f"no-match branch."
+            )
+        elif not has_expression:
+            issues.append(
+                f"ERROR: Condition '{label}' has no match expression "
+                f"('cel_expression'/'expression'). Release fails with "
+                f"\"exclusive gateway ... has no condition set and is not marked "
+                f"as default\". A node-level 'default: true' does NOT satisfy "
+                f"this; the release API does not honor it. A gated branch needs a "
+                f"'cel_expression'/'expression', and its no-match fallthrough goes "
+                f"in 'else:'. To fan out, list branch targets directly in the "
+                f"source node's 'next:'."
             )
 
 
@@ -706,9 +811,8 @@ def _validate_loops(data, trigger, all_labels, issues, top_level=True):
             if head == "Trigger":
                 # Signal triggers expose event fields under Trigger.Category.* /
                 # Trigger.Detection.* rather than in parameters.properties (those
-                # are for On-demand triggers). Confirmed valid at release. The
-                # NG-SIEM-namespace guard (_validate_ngsiem_trigger_fields) handles
-                # the one Trigger.Category.* form that is actually rejected.
+                # are for On-demand triggers). Which of the two resolves depends
+                # on the trigger's pin; _validate_trigger_namespace checks that.
                 continue
         params = trigger.get("parameters", {})
         if not isinstance(params, dict):
@@ -878,23 +982,111 @@ def _validate_data_refs(file_path, issues):
             )
 
 
-def _validate_ngsiem_trigger_fields(trigger, file_path, issues):
+def _interpolations(text):
+    """Return the contents of every ${...} span in a string value.
+
+    Braces are matched (ignoring any inside quotes), so a CEL map literal inside
+    the span doesn't end it early. An unclosed span runs to the end of the text.
+    """
+    spans = []
+    start = text.find("${")
+    while start != -1:
+        depth, i, quote = 0, start + 1, None
+        while i < len(text):
+            ch = text[i]
+            if quote:
+                if ch == "\\":
+                    i += 1  # an escaped character can't close the quote
+                elif ch == quote:
+                    quote = None
+            elif ch in "'\"":
+                quote = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        spans.append(text[start + 2:i])
+        start = text.find("${", i)
+    return spans
+
+
+def _cel_texts(data):
+    """Return the CEL text the workflow evaluates, from the parsed YAML.
+
+    That is every ${...} span in a string value, plus the whole value of a
+    condition's ``cel_expression``/``expression``, a loop's ``for.input``, and
+    a while loop's ``for.cel_condition``/``for.condition``.
+    Comments are already gone (yaml.safe_load drops them), and prose outside
+    ${...} (a description, an email body) isn't CEL, so neither counts as a
+    reference.
+    """
+    texts = []
+
+    def walk(node, key=None, parent_key=None):
+        if isinstance(node, dict):
+            for child_key, value in node.items():
+                walk(value, child_key, key)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value, key, parent_key)
+        elif isinstance(node, str):
+            if key in _EXPRESSION_KEYS or (
+                parent_key == "for" and key in _LOOP_EXPRESSION_KEYS
+            ):
+                texts.append(node)
+            else:
+                texts.extend(_interpolations(node))
+
+    walk(data)
+    return texts
+
+
+_QUOTED_TRIGGER_PATH_RE = re.compile(r"data\[\??\s*['\"](Trigger\.[^'\"]+)['\"]\s*\]")
+_BARE_TRIGGER_PATH_RE = re.compile(r"(?<![\w.$'\"\]])(Trigger(?:\.[A-Za-z0-9_#]+)+)(\s*\()?")
+_STRING_LITERAL_RE = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+
+
+def _trigger_refs(data):
+    """Return the set of (path, called) trigger references the workflow reads.
+
+    ``path`` is the dotted ``Trigger.*`` path. ``called`` is True for a bare
+    reference followed by a method call (``Trigger.Case.Alerts.map(...)``); the
+    method name is dropped from the path.
+    """
+    refs = set()
+    for text in _cel_texts(data):
+        for m in _QUOTED_TRIGGER_PATH_RE.finditer(text):
+            refs.add((m.group(1), False))
+        # Blank string literals so a quoted mention isn't read as a bare path.
+        for m in _BARE_TRIGGER_PATH_RE.finditer(_STRING_LITERAL_RE.sub("''", text)):
+            path, called = m.group(1), bool(m.group(2))
+            if called:
+                path = path.rsplit(".", 1)[0]
+            refs.add((path, called))
+    return refs
+
+
+def _validate_ngsiem_trigger_fields(trigger, refs, cel_texts, issues):
     """Flag trigger fields that release rejects on the NG-SIEM Signal trigger.
 
-    Three release-only failures, all caught only here (import and structural
+    Two release-only failures, both caught only here (import and structural
     checks pass):
 
     1. ``Trigger.Detection.Product`` / ``Trigger.Detection.Description`` resolve on
        the base ``event: Investigatable`` trigger but are rejected on the
        dedicated ``event: Investigatable/NGSIEM`` trigger.
-    2. Any ``Trigger.Category.Investigatable.*`` reference — that is the EPP
-       payload namespace and does not resolve on the NG-SIEM trigger, which uses
-       ``Trigger.Detection.*`` instead. Confirmed live: release rejects it as
-       "unknown variable".
-    3. A CEL comparison of an NG-SIEM array field (``SourceIPs``, ``UserNames``,
+    2. A CEL comparison of an NG-SIEM array field (``SourceIPs``, ``UserNames``,
        etc.) against a string literal (``!= ''``). Those fields are
        ``list(string)``; release rejects the comparison as a type error. Use
        ``.size() > 0`` instead.
+
+    Which namespace the trigger exposes (``Trigger.Category.*`` or
+    ``Trigger.Detection.*``) depends on its pin, so that check lives in
+    ``_validate_trigger_namespace``. Dotted MITRE paths are covered by
+    ``_validate_complex_trigger_fields``.
 
     Only check when the workflow actually uses the NG-SIEM trigger, so the base-
     ``Investigatable`` (EPP) examples that legitimately use these fields are
@@ -902,10 +1094,9 @@ def _validate_ngsiem_trigger_fields(trigger, file_path, issues):
     """
     if not isinstance(trigger, dict) or trigger.get("event") != NGSIEM_EVENT:
         return
-    with open(file_path, encoding="utf-8") as f:
-        content = f.read()
+    paths = {path for path, _ in refs}
     for field in NGSIEM_REJECTED_TRIGGER_FIELDS:
-        if field in content:
+        if any(p == field or p.startswith(field + ".") for p in paths):
             issues.append(
                 f"ERROR: '{field}' does not resolve on the "
                 f"'{NGSIEM_EVENT}' trigger — release rejects it as an unknown "
@@ -914,26 +1105,7 @@ def _validate_ngsiem_trigger_fields(trigger, file_path, issues):
                 f"('NGSIEM'); use a static string instead. See "
                 f"references/trigger-types.md."
             )
-    for field in NGSIEM_REJECTED_MITRE_FIELDS:
-        if field in content:
-            issues.append(
-                f"ERROR: '{field}' is advertised by trigger discovery but "
-                f"release rejects it as an unknown variable on the "
-                f"'{NGSIEM_EVENT}' trigger. MITRE tactics/techniques are not on "
-                f"the NG-SIEM trigger payload at release time — source them from "
-                f"the hydrated detection (Event Query results) or omit them. See "
-                f"references/trigger-types.md."
-            )
-    if NGSIEM_REJECTED_NAMESPACE in content:
-        issues.append(
-            f"ERROR: '{NGSIEM_REJECTED_NAMESPACE}.*' does not resolve on the "
-            f"'{NGSIEM_EVENT}' trigger — that is the EPP detection namespace "
-            f"(event: Investigatable). Release rejects it as an unknown variable. "
-            f"NG-SIEM detections use the 'Trigger.Detection.*' namespace instead "
-            f"(e.g. Trigger.Detection.DetectionID, Trigger.Detection.Name, "
-            f"Trigger.Detection.SeverityDisplayName). See references/trigger-types.md."
-        )
-    if _NGSIEM_ARRAY_STRING_CMP_RE.search(content):
+    if any(_NGSIEM_ARRAY_STRING_CMP_RE.search(text) for text in cel_texts):
         issues.append(
             "ERROR: a CEL expression compares an NG-SIEM array field "
             "(e.g. Trigger.Detection.NGSIEM.SourceIPs) against a string literal "
@@ -972,51 +1144,214 @@ def _validate_ondemand_param_refs(trigger, file_path, issues):
             )
 
 
-def _validate_signal_trigger_pin(trigger, file_path, issues):
-    """Flag a Signal trigger with no version_constraint that reads trigger fields.
+# Trigger fields whose catalog type is `complex`: lists of objects. A dotted
+# path to a child (Trigger.Case.Alerts.ID) imports and passes the dry run, then
+# release rejects it as an unknown variable (confirmed live on Case.Alerts,
+# Process.AssociatedFiles, and PhishingEmail.InternetHeaders). Read the list
+# with data['...'] and map it: data['Trigger.Case.Alerts'].map(a, a.ID). The
+# bare form (Trigger.Case.Alerts.map(...)) fails release too.
+#
+# Generated from the live search_triggers catalog (242 triggers, 2026-12-09):
+# every field that has child `fields`, minus children of another listed field,
+# with the leading "Trigger." dropped. Regenerate the same way when triggers
+# are added. These are the ~1 paths; the catalog doesn't list the unpinned
+# Trigger.Category.* form, so that form isn't checked.
+COMPLEX_TRIGGER_FIELDS = frozenset({
+    "ActionRequestEvent.ActionRequestCreated.Clarification.Questions",
+    "ApplicationAsset.AIUsages.AIUsage",
+    "ApplicationAsset.ApplicationAssetDiscovered.CVESummary",
+    "ApplicationAsset.ApplicationAssetDiscovered.LibrariesAndVersions",
+    "ApplicationAsset.MCPConnections.MCPConnection",
+    "ApplicationAsset.MCPServers.MCPServer",
+    "ApplicationAsset.ReachableCVEs.ReachableCVE",
+    "AssetManagement.NewExternalAsset.Services",
+    "AssetManagement.NewExternalService.Service.Applications",
+    "AssetManagement.UnmanagedUnsupportedAssetChange.AssetDeviceSlotChange.SlotInfo",
+    "AutomatedLead.MitreAttack",
+    "Case.Alerts",
+    "Case.Comments",
+    "Case.CustomFields",
+    "Case.Events",
+    "Case.Leads",
+    "Case.SLAs",
+    "CloudRegistrationEvent.AccountHealthEvent.NewIssues",
+    "CloudRegistrationEvent.AccountHealthEvent.OldIssues",
+    "CloudRisk.Remediations",
+    "CloudSecurityAssessment.Configuration.Findings",
+    "Detection.CDP.DestinationAssetInsights",
+    "Detection.CDP.SourceAssetInsights",
+    "Detection.DataProtection.AnomalyIndicators",
+    "Detection.DataProtection.ContentPatterns",
+    "Detection.DataProtection.DataClassifications",
+    "Detection.DataProtection.DataLabels",
+    "Detection.DataProtection.Destination.LocalApplicationProcesses",
+    "Detection.DataProtection.FileCategoryCounts",
+    "Detection.DataProtection.OriginWebLocations",
+    "Detection.EPP.GrandParentProcess.AssociatedFiles",
+    "Detection.EPP.ParentProcess.AssociatedFiles",
+    "Detection.EPP.Process.AssociatedFiles",
+    "Detection.MitreAttack",
+    "DeviceControlExceptionWarning.ExcludedGroups",
+    "DeviceControlExceptionWarning.ExcludedUsers",
+    "DeviceControlExceptionWarning.IncludedGroups",
+    "DeviceControlExceptionWarning.IncludedUsers",
+    "FalconAudit.Detection.CDP.DestinationAssetInsights",
+    "FalconAudit.Detection.CDP.SourceAssetInsights",
+    "FalconAudit.Detection.EPP.Process.AssociatedFiles",
+    "FalconAudit.RTR.SessionEnd.RetrievedFiles",
+    "KubernetesAndContainers.ImageAssessment.Vulnerabilities.VulnerabilityDetails",
+    "MonitoredEmail.InternetHeaders",
+    "PhishingEmail.InternetHeaders",
+    "PhishingEmail.MicrosoftO365.InternetHeaders",
+    "ReconNotification.EDRs",
+    "ServerlessFunctions.Vulnerabilities.Vulnerability",
+})
 
-    Confirmed live on the NG-SIEM trigger: a workflow whose trigger has no
-    ``version_constraint`` imports and passes the API dry run, but release fails
-    with only "Workflow has validation errors and cannot be enabled" as soon as
-    any node reads a ``Trigger.*`` field. The same workflow releases once the
-    trigger has ``version_constraint: ~1``. A Signal trigger that reads no
-    trigger fields releases either way. Other Signal events are warned rather
-    than failed, since the failure has only been confirmed on NG-SIEM.
+
+def _complex_field(segments):
+    """Return True if these path segments (after 'Trigger.') name a list-of-objects field."""
+    return ".".join(segments) in COMPLEX_TRIGGER_FIELDS
+
+
+def _complex_parent(path):
+    """Return the list-of-objects field a dotted trigger path reads into, or None.
+
+    ``Trigger.Case.Alerts.ID`` returns ``Trigger.Case.Alerts``. A ``.#`` right
+    after the field is a loop item reference, not a dotted read, so it's skipped.
+    """
+    segments = path.split(".")[1:]
+    for end in range(len(segments) - 1, 0, -1):
+        if segments[end] != "#" and _complex_field(segments[:end]):
+            return "Trigger." + ".".join(segments[:end])
+    return None
+
+
+def _validate_complex_trigger_fields(trigger, refs, issues):
+    """Flag dotted paths into list-of-object trigger fields, and bare list calls.
+
+    ``data['Trigger.Case.Alerts'].map(a, a.ID)`` releases. A dotted path into
+    the list (``Trigger.Case.Alerts.ID``) and the bare form with a method call
+    (``Trigger.Case.Alerts.map(...)``, ``Trigger.Case.Alerts.size()``) both fail
+    release (confirmed live). The Recon EDRs field has its own guard.
     """
     if not isinstance(trigger, dict) or trigger.get("type") != "Signal":
         return
-    if trigger.get("version_constraint"):
+    seen = set()
+    for path, called in sorted(refs):
+        if path == RECON_EDRS_FIELD or path.startswith(RECON_EDRS_FIELD + "."):
+            continue
+        if called and _complex_field(path.split(".")[1:]) and path not in seen:
+            seen.add(path)
+            issues.append(
+                f"ERROR: '{path}' is a list of objects, read in the bare form "
+                f"with a method call. Release rejects that form (confirmed live). "
+                f"Wrap the list as data['{path}'], e.g. "
+                f"data['{path}'].map(x, x.<field>) or data['{path}'].size() > 0. "
+                f"See references/trigger-types.md."
+            )
+        parent = _complex_parent(path)
+        if parent and parent not in seen:
+            seen.add(parent)
+            issues.append(
+                f"ERROR: '{parent}.<field>' reads into a list of objects. Release "
+                f"rejects the dotted path as an unknown variable. Read the list and "
+                f"map it: data['{parent}'].map(x, x.<field>), or test it with "
+                f"data['{parent}'].exists(x, x.<field> == '...'). See "
+                f"references/trigger-types.md."
+            )
+
+
+def _trigger_major(trigger):
+    """Return the trigger's pinned major version as an int, or None if unpinned.
+
+    Reads the first number after any range operator, so ``>=1`` and ``^1`` count
+    as pinned to major 1 rather than as unpinned. Only ``~<major>`` is tested live.
+    """
+    m = re.match(r"^[\s~^>=]*(\d+)", str(trigger.get("version_constraint") or ""))
+    return int(m.group(1)) if m else None
+
+
+def _namespace_of(path):
+    """Return the namespace segment of a trigger path (Category, Detection, ...)."""
+    parts = path.split(".")
+    return parts[1] if len(parts) > 2 else None
+
+
+def _validate_trigger_namespace(trigger, refs, issues):
+    """Flag trigger fields read in the namespace the trigger's pin doesn't expose.
+
+    Confirmed live on the NG-SIEM, EPP, Identity, Zero Trust, Case, Workflow
+    execution, Audit event, Phishing email, and Host state triggers. Unpinned
+    or ~0, the payload is under Trigger.Category.<...>, and any other namespace
+    (Trigger.Detection.*, Trigger.ZeroTrust.*, Trigger.Case.*) fails release.
+    Pinned to ~1, it is under the event's own namespace and Trigger.Category.*
+    fails release. The common fields in COMMON_TRIGGER_FIELDS, and their
+    subpaths, resolve either way.
+    Every case imports and passes the dry run, then fails release.
+    """
+    if not isinstance(trigger, dict) or trigger.get("type") != "Signal":
         return
-    with open(file_path, encoding="utf-8") as f:
-        content = f.read()
-    if "Trigger." not in content:
-        return
+    major = _trigger_major(trigger)
     event = trigger.get("event", "")
-    confirmed = event == NGSIEM_EVENT
-    outcome = "fails" if confirmed else "may fail"
-    issues.append(
-        f"{'ERROR' if confirmed else 'WARNING'}: Signal trigger '{event}' has no "
-        "version_constraint but the workflow reads Trigger.* fields. Release "
-        f"{outcome} with \"Workflow has validation errors and cannot be "
-        "enabled\" even though import succeeds. Add the event's "
-        "version_constraint to the trigger (~1 for NG-SIEM; see the table in "
-        "references/trigger-types.md)."
-    )
+    # A common field's subpaths (Trigger.ObservedTime.Hour) resolve like the
+    # field itself (confirmed live), so they aren't a namespace. Category is a
+    # common field too, but its subpaths are the unpinned payload.
+    namespaces = {
+        ns for path, _ in refs
+        if (ns := _namespace_of(path))
+        and (ns == "Category" or f"Trigger.{ns}" not in COMMON_TRIGGER_FIELDS)
+    }
+    if major and "Category" in namespaces:
+        issues.append(
+            f"ERROR: The '{event}' trigger is pinned to "
+            f"'{trigger.get('version_constraint')}', but the workflow reads "
+            f"'Trigger.Category.*' fields. A pinned trigger exposes its event's own "
+            f"namespace (e.g. Trigger.Detection.*), and release rejects "
+            f"Trigger.Category.* as an unknown variable. Use the paths "
+            f"trigger_search.py --fields '{event}' prints, or leave the trigger "
+            f"unpinned to keep Trigger.Category.*. See references/trigger-types.md."
+        )
+    own = sorted(namespaces - {"Category"})
+    if not major and own:
+        pin = "unpinned" if major is None else f"pinned to '{trigger.get('version_constraint')}'"
+        listed = ", ".join(f"Trigger.{ns}.*" for ns in own)
+        issues.append(
+            f"ERROR: The '{event}' trigger is {pin}, but the workflow reads "
+            f"{listed}. Unpinned and ~0 triggers expose only Trigger.Category.* "
+            f"and the common fields (Trigger.SourceEventURL, Trigger.ObservedTime, "
+            f"...), so release rejects these as unknown variables. Add "
+            f"'version_constraint: ~1' to the trigger (keeping these paths), or "
+            f"switch them to Trigger.Category.*. See references/trigger-types.md."
+        )
 
 
-def _validate_recon_trigger_fields(trigger, file_path, issues):
+def _validate_placeholder_cel(cel_texts, issues):
+    """Flag cs.placeholder.new(...) in an expression.
+
+    It releases (confirmed live), so a placeholder condition would ship and
+    evaluate to whatever stand-in value it holds.
+    """
+    if any(PLACEHOLDER_CEL_PATTERN.search(text) for text in cel_texts):
+        issues.append(
+            "ERROR: The workflow uses cs.placeholder.new(...). It releases, so a "
+            "placeholder condition ships unnoticed. Write the real expression."
+        )
+
+
+def _validate_recon_trigger_fields(trigger, refs, issues):
     """Flag exposed data record fields that release rejects on the Recon trigger.
 
-    ``trigger_search.py --fields ReconNotification`` lists ``EDRs.Email`` and
-    ``EDRs.HostName``, but release rejects both as "unknown variable" (confirmed
-    live). Only check when the workflow uses the Recon notification trigger.
+    ``trigger_search.py --fields ReconNotification`` lists ``EDRs`` (a list of
+    ``{Email, HostName}``), but release rejects ``EDRs.Email`` and
+    ``EDRs.HostName`` as "unknown variable" (confirmed live), and the list is
+    partial or missing on many notifications. Only check when the workflow uses
+    the Recon notification trigger.
     """
     if not isinstance(trigger, dict) or trigger.get("event") != RECON_EVENT:
         return
-    with open(file_path, encoding="utf-8") as f:
-        content = f.read()
+    paths = {path for path, _ in refs}
     for field in RECON_REJECTED_EDR_FIELDS:
-        if field in content:
+        if field in paths:
             issues.append(
                 f"ERROR: '{field}' is advertised by trigger discovery but "
                 f"release rejects it as an unknown variable on the "
@@ -1318,6 +1653,117 @@ def _validate_fake_variable_emails(data, issues):
                 _validate_fake_variable_emails(loop_def, issues)
 
 
+def _validate_trigger(trigger, issues):
+    """Validate the trigger block: type, event, schedule, parameters, next."""
+    if not isinstance(trigger, dict):
+        return
+    trigger_type = trigger.get("type")
+    if not trigger_type:
+        issues.append(
+            "ERROR: Trigger is missing a 'type'. "
+            f"Must be one of: {', '.join(sorted(VALID_TRIGGER_TYPES))}"
+        )
+    elif trigger_type == LOOP_ONLY_TRIGGER_TYPE:
+        issues.append(SUBMODEL_TRIGGER_ERROR)
+    elif trigger_type not in VALID_TRIGGER_TYPES:
+        issues.append(
+            f"ERROR: Invalid trigger type '{trigger_type}'. "
+            f"Must be one of: {', '.join(sorted(VALID_TRIGGER_TYPES))}"
+        )
+    # Signal triggers must name their event source in an 'event' field (the
+    # trigger category, e.g. 'Investigatable/NGSIEM'). Without it the import
+    # API fails with code 2003 "unknown trigger event named ". Discover the
+    # value with trigger_search.py.
+    if trigger_type == "Signal" and not trigger.get("event"):
+        issues.append(
+            "ERROR: Signal trigger is missing an 'event' field (the trigger "
+            "category, e.g. 'Investigatable/NGSIEM'). Import fails without it. "
+            "Discover the value with trigger_search.py."
+        )
+
+    # Scheduled triggers also require an 'event' field naming the trigger
+    # category, which is 'Schedule'. Without it the import API fails the same
+    # way as Signal — code 2003 "unknown trigger event named " on the trigger
+    # node — even though a 'schedule:' block with cron/timezone is present.
+    if trigger_type == "Scheduled" and not trigger.get("event"):
+        issues.append(
+            "ERROR: Scheduled trigger is missing an 'event' field. Set "
+            "'event: Schedule' (the trigger category). Import fails without it "
+            "with code 2003 'unknown trigger event named '. The cron and "
+            "timezone go in the 'schedule:' block; the 'event' is separate."
+        )
+
+    # The Scheduled 'schedule' block's cron/timezone fields are named
+    # 'time_cycle' and 'tz', NOT 'cron'/'timezone'. The wrong names import
+    # cleanly but fail at release with "missing timer_event_definition or
+    # schedule parameters for trigger" (confirmed live). A standalone
+    # Scheduled workflow with no 'schedule:' block also has validation
+    # errors and won't release (confirmed live). Foundry apps can leave the
+    # block out of a template, but that's foundry-skills territory.
+    schedule = trigger.get("schedule")
+    if trigger_type == "Scheduled" and not isinstance(schedule, dict):
+        issues.append(
+            "ERROR: Scheduled trigger has no 'schedule:' block. It imports, "
+            "then fails release. Add 'schedule:' with 'time_cycle' (the cron "
+            "expression), 'tz', 'start_date', 'end_date', and "
+            "'skip_concurrent'. See references/trigger-types.md."
+        )
+    if isinstance(schedule, dict):
+        for key in ("start_date", "end_date"):
+            value = schedule.get(key)
+            if value and not SCHEDULE_DATE_PATTERN.match(str(value)):
+                issues.append(
+                    f"ERROR: Scheduled trigger's '{key}: {value}' isn't in "
+                    f"the MM-DD-YYYY form console exports use (e.g. "
+                    f"'10-23-2026'). Other forms, such as '2027-01-01', fail "
+                    f"release. Leave it as \"\" unless bounding the schedule."
+                )
+        if "cron" in schedule and "time_cycle" not in schedule:
+            issues.append(
+                "ERROR: Scheduled trigger's schedule uses 'cron:' — the release "
+                "field is 'time_cycle:'. 'cron' imports but fails release with "
+                "'missing timer_event_definition or schedule parameters'. Rename "
+                "'cron' to 'time_cycle'."
+            )
+        if "timezone" in schedule and "tz" not in schedule:
+            issues.append(
+                "ERROR: Scheduled trigger's schedule uses 'timezone:' — the "
+                "release field is 'tz:'. Rename 'timezone' to 'tz' (e.g. "
+                "'tz: Etc/UTC')."
+            )
+        if "time_cycle" not in schedule:
+            issues.append(
+                "ERROR: Scheduled trigger's schedule block has no 'time_cycle' "
+                "(the cron expression, e.g. '0 */6 * * *'). Release fails "
+                "without it. See references/trigger-types.md."
+            )
+
+    # Signal triggers fire from an event and carry no caller-supplied input,
+    # so a 'parameters' schema on them is invalid: any field it declares
+    # becomes an undefined variable at release ("Signal triggers do not
+    # support parameters"). Only On demand triggers take input parameters.
+    if trigger_type == "Signal" and trigger.get("parameters"):
+        issues.append(
+            "ERROR: Signal trigger has a 'parameters' schema. Signal "
+            "triggers fire from an event and take no input parameters — the "
+            "fields it declares become undefined variables at release. Move "
+            "runtime inputs to WorkflowCustomVariable/CreateVariable actions, "
+            "or use an On demand trigger if the workflow needs caller inputs."
+        )
+
+    # A scalar `trigger.next: Target` parses locally but the import API
+    # rejects the file with "import file must be a valid YAML file". Every
+    # valid workflow uses list form under the trigger.
+    trigger_next = trigger.get("next")
+    if isinstance(trigger_next, str):
+        issues.append(
+            f"ERROR: Trigger has a scalar 'next: {trigger_next}'. The import "
+            f"API requires list form — write 'next:' with a '- {trigger_next}' "
+            f"item beneath it. A scalar value is rejected at import as "
+            f"\"import file must be a valid YAML file\"."
+        )
+
+
 def structural_check(file_path):
     """
     Validate YAML structure against workflow schema rules.
@@ -1337,96 +1783,7 @@ def structural_check(file_path):
     _validate_top_level_shape(data, issues)
 
     trigger = data.get("trigger", {})
-    if isinstance(trigger, dict):
-        trigger_type = trigger.get("type")
-        if not trigger_type:
-            issues.append(
-                "ERROR: Trigger is missing a 'type'. "
-                f"Must be one of: {', '.join(sorted(VALID_TRIGGER_TYPES))}"
-            )
-        elif trigger_type not in VALID_TRIGGER_TYPES:
-            issues.append(
-                f"ERROR: Invalid trigger type '{trigger_type}'. "
-                f"Must be one of: {', '.join(sorted(VALID_TRIGGER_TYPES))}"
-            )
-        # Signal triggers must name their event source in an 'event' field (the
-        # trigger category, e.g. 'Investigatable/NGSIEM'). Without it the import
-        # API fails with code 2003 "unknown trigger event named ". Discover the
-        # value with trigger_search.py.
-        if trigger_type == "Signal" and not trigger.get("event"):
-            issues.append(
-                "ERROR: Signal trigger is missing an 'event' field (the trigger "
-                "category, e.g. 'Investigatable/NGSIEM'). Import fails without it. "
-                "Discover the value with trigger_search.py."
-            )
-
-        # Scheduled triggers also require an 'event' field naming the trigger
-        # category, which is 'Schedule'. Without it the import API fails the same
-        # way as Signal — code 2003 "unknown trigger event named " on the trigger
-        # node — even though a 'schedule:' block with cron/timezone is present.
-        if trigger_type == "Scheduled" and not trigger.get("event"):
-            issues.append(
-                "ERROR: Scheduled trigger is missing an 'event' field. Set "
-                "'event: Schedule' (the trigger category). Import fails without it "
-                "with code 2003 'unknown trigger event named '. The cron and "
-                "timezone go in the 'schedule:' block; the 'event' is separate."
-            )
-
-        # The Scheduled 'schedule' block's cron/timezone fields are named
-        # 'time_cycle' and 'tz' — NOT 'cron'/'timezone'. The wrong names import
-        # cleanly but fail at release with "missing timer_event_definition or
-        # schedule parameters for trigger" (confirmed live). Flag them here so the
-        # error surfaces at authoring time instead of release. Only checked when a
-        # 'schedule:' block is present — an `event: Schedule` trigger with NO
-        # schedule block is a valid on-demand job template (the schedule is
-        # supplied by the caller at runtime), as several Foundry samples show.
-        schedule = trigger.get("schedule")
-        if isinstance(schedule, dict):
-            if "cron" in schedule and "time_cycle" not in schedule:
-                issues.append(
-                    "ERROR: Scheduled trigger's schedule uses 'cron:' — the release "
-                    "field is 'time_cycle:'. 'cron' imports but fails release with "
-                    "'missing timer_event_definition or schedule parameters'. Rename "
-                    "'cron' to 'time_cycle'."
-                )
-            if "timezone" in schedule and "tz" not in schedule:
-                issues.append(
-                    "ERROR: Scheduled trigger's schedule uses 'timezone:' — the "
-                    "release field is 'tz:'. Rename 'timezone' to 'tz' (e.g. "
-                    "'tz: Etc/UTC')."
-                )
-            if "time_cycle" not in schedule:
-                issues.append(
-                    "ERROR: Scheduled trigger's schedule block has no 'time_cycle' "
-                    "(the cron expression, e.g. '0 */6 * * *'). A schedule block "
-                    "must carry it, or omit the block entirely for a caller-scheduled "
-                    "job template. See references/trigger-types.md."
-                )
-
-        # Signal triggers fire from an event and carry no caller-supplied input,
-        # so a 'parameters' schema on them is invalid: any field it declares
-        # becomes an undefined variable at release ("Signal triggers do not
-        # support parameters"). Only On demand triggers take input parameters.
-        if trigger_type == "Signal" and trigger.get("parameters"):
-            issues.append(
-                "ERROR: Signal trigger has a 'parameters' schema. Signal "
-                "triggers fire from an event and take no input parameters — the "
-                "fields it declares become undefined variables at release. Move "
-                "runtime inputs to WorkflowCustomVariable/CreateVariable actions, "
-                "or use an On demand trigger if the workflow needs caller inputs."
-            )
-
-        # A scalar `trigger.next: Target` parses locally but the import API
-        # rejects the file with "import file must be a valid YAML file". Every
-        # valid workflow uses list form under the trigger.
-        trigger_next = trigger.get("next")
-        if isinstance(trigger_next, str):
-            issues.append(
-                f"ERROR: Trigger has a scalar 'next: {trigger_next}'. The import "
-                f"API requires list form — write 'next:' with a '- {trigger_next}' "
-                f"item beneath it. A scalar value is rejected at import as "
-                f"\"import file must be a valid YAML file\"."
-            )
+    _validate_trigger(trigger, issues)
 
     all_labels = _collect_node_labels(data)
 
@@ -1441,9 +1798,13 @@ def structural_check(file_path):
     _validate_reachability(data, trigger, issues)
     _validate_data_refs(file_path, issues)
     _validate_http_output_schema(data, file_path, issues)
-    _validate_ngsiem_trigger_fields(trigger, file_path, issues)
-    _validate_recon_trigger_fields(trigger, file_path, issues)
-    _validate_signal_trigger_pin(trigger, file_path, issues)
+    cel_texts = _cel_texts(data)
+    refs = _trigger_refs(data)
+    _validate_ngsiem_trigger_fields(trigger, refs, cel_texts, issues)
+    _validate_trigger_namespace(trigger, refs, issues)
+    _validate_complex_trigger_fields(trigger, refs, issues)
+    _validate_placeholder_cel(cel_texts, issues)
+    _validate_recon_trigger_fields(trigger, refs, issues)
     _validate_ondemand_param_refs(trigger, file_path, issues)
     _validate_pinned_data_paths(data, file_path, issues)
     _validate_custom_variable_refs(data, file_path, issues)

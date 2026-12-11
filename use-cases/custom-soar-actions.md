@@ -33,9 +33,18 @@ foundry-skills for the app side. Once an operation is shared and installed, buil
    ```json
    {
      "event": { "kind": "UserState", "provider": "Okta" },
-     "user": { "email": "${Email instance}", "first_name": "${FirstName instance}" }
+     "user": {
+       "email": "${data['<ListAction>.<items>.#.profile.email']}",
+       "first_name": "${data['<ListAction>.<items>.#.profile.firstName']}"
+     }
    }
    ```
+
+   The console shows these as pills labeled `Email instance` and `FirstName instance`. Those
+   labels aren't reference syntax, so don't type `${Email instance}` into YAML. In YAML, the
+   current loop item is `<path>.#` (see `skills/authoring/references/cel-expressions.md`). Replace
+   `<ListAction>.<items>` and the field names with the paths the shared action's response schema
+   gives, from `action_search.py --details <id>`, or copy them from a console export of the loop.
 
 5. **Validate, then deploy.** Run `validate.py`, then import and release to the CID. Verify
    ingestion in Next-Gen SIEM: `#repo = fusion | event.provider = Okta`.

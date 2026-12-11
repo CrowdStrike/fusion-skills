@@ -16,7 +16,7 @@ detection fires, instead of invoking it by hand from the Charlotte AI console.
 This use case is the Fusion half of the pattern only. Building, testing, and
 publishing the agent happens in Charlotte AI > AgentWorks, not in a workflow. Once
 the agent is published, AgentWorks offers a "generate a workflow using this agent"
-option that produces the workflow described below; this use case documents how to
+option that produces the workflow described below. This use case documents how to
 review and scope that workflow, and how to author an equivalent one from scratch.
 
 ## Pattern
@@ -26,53 +26,65 @@ review and scope that workflow, and how to author an equivalent one from scratch
    this broad trigger, so scoping it down is the important step (next).
 2. **Scope with a condition on `Product`.** A Detection trigger fires for all
    detection products, so add a condition node whose parameter is `Product` and
-   narrow to the detection type(s) the agent is meant to handle, e.g.
-   `EPP Detection`, `NG-SIEM Detection`. Without this the agent runs (and spends
+   narrow to the detection type(s) the agent is meant to handle. Compare against
+   the product's value, not its display string: `EPP` or `NGSIEM` (as
+   `skills/authoring/examples/notifications/network-contain-endpoint-on-detection.yaml` does), not
+   "EPP Detection" or "NG-SIEM Detection". Without this the agent runs (and spends
    Charlotte AI credits) on every detection in the tenant.
-3. **Invoke the agent.** Add the published agent's Agent action, pass the
-   detection ID as its `input`, and pin `version_constraint: ~1`:
+3. **Invoke the agent.** Read the published agent's Agent action with
+   `action_search.py --details <id>` first. Each agent defines its own input and
+   output schema ([AI Agents](https://docs.crowdstrike.com/access?ft:originId=hc723aa9)),
+   so the action's inputs, outputs, and version come from that agent, not from a
+   template. For a text agent that takes one prompt, the action looks like this:
 
    ```yaml
    invoke_agent:
        id: <agent action ID, discovered in this CID>
+       name: <agent name, as action_search.py shows it>
        properties:
            input: ${data['Trigger.Detection.DetectionID']}
            credit_limit: 10          # optional Charlotte AI credit ceiling
-       version_constraint: ~1
+       version_constraint: ~1        # ~<major> of the agent's semantic_version
        next:
            - print_reply
    ```
 
-   Three details each broke a real deploy or run (verified end to end on US-2):
+   Check these against `--details` for the agent you're invoking:
 
-   - **The input key is `input`, not `prompt`.** The action takes `input` (string
-     — the prompt or data for the agent) and an optional `credit_limit` (int — the
-     Charlotte AI credit consumption limit, so the credit guard has a name).
-   - **`version_constraint` is `~1`, not `~0`.** The published agent action is
-     versioned (`version: 1`), so `~0` fails the deploy with `(2018) Action was
-     not found, please select a new action.` even when the ID is exact. This is
-     the same `~<major of semantic_version>` rule used everywhere; do not carry
-     the LLM Completion action's `~0` over to an agent action. An agent
-     republished at a new major version needs its constraint raised to match,
-     since agent major versions do not update automatically in workflows.
-   - **Read the reply as `${data['<action key>.response']}`.** The output is a
-     plain string in `response` (there is also a `_reference_links` array of
-     `{display, url}`). There is no `.output` segment and no `cs.json.decode()`
-     for a text agent — a later step consumes `response` directly, e.g. a Print
-     data action:
+   - **Inputs.** A text agent takes `input` (string, the prompt or data for the
+     agent), not `prompt`, plus an optional `credit_limit` (int, the Charlotte AI
+     credit consumption limit). Some agents define their own inputs instead: of
+     about 1,017 agent actions in one test CID's catalog, about 68 took custom
+     inputs such as `detection_id` or `sha256`.
+   - **`version_constraint`.** Use `~<major>` of the agent's `semantic_version`,
+     the same rule as every other action. Most agents are at major 1, so `~1`, but
+     54 of those 1,017 were at major 2 to 4. Don't carry the LLM Completion
+     action's `~0` over to an agent action. An agent republished at a new major
+     version needs its constraint raised to match, since agent major versions do
+     not update automatically in workflows. (A `~0` pin on a major-1 agent is reported
+     to fail the deploy with `(2018) Action was not found, please select a new action.`.
+     The API dry run accepts `~0`, so if that failure happens, it comes at deploy or release.)
+   - **Outputs.** A text agent returns a plain string in `response`, read as
+     `${data['<action key>.response']}` (there is also a `_reference_links` array
+     of `{display, url}`). There is no `.output` segment and no `cs.json.decode()`
+     for a text agent. About 130 agents in that catalog return structured outputs
+     instead of `response`, so read their output names from `--details`. A later
+     step consumes the output directly, e.g. a Print data action:
 
    ```yaml
    print_reply:
        id: aadbf530e35fc452a032f5f8acaaac2a
+       name: Print data
        properties:
            text_data: ${data['invoke_agent.response']}
        version_constraint: ~1
    ```
 
-   `Trigger.Detection.DetectionID` is the release-verified path for a Detection
-   trigger (see `skills/authoring/references/trigger-types.md`); do not use the
-   bare `${Trigger.X.Y}` form or a `Trigger.Category.Investigatable.*` path, both
-   of which release validation rejects.
+   `Trigger.Detection.DetectionID` is the detection ID's path on a Detection
+   trigger pinned to `~1`. An unpinned trigger exposes it under
+   `Trigger.Category.Investigatable.*` instead, and release rejects the namespace
+   the pin doesn't expose (see the namespace table in
+   `skills/authoring/references/trigger-types.md`).
 4. **Save, publish, and enable.** The agent receives the detection ID, performs its
    analysis, checks for related cases, and either recommends or takes approved
    action per its own instructions.
@@ -95,11 +107,11 @@ as with plugin `config_id` values.
 ## Gotchas
 
 - **Human-in-the-loop vs. autonomous.** If the agent keeps the "Ask for clarification"
-  tool enabled, it pauses for approval before making changes; those approvals surface
+  tool enabled, it pauses for approval before making changes. Those approvals surface
   under Charlotte AI > Action requests rather than completing automatically. Decide
   with the user whether the agent should be fully autonomous or gated on approval.
 - **Credit consumption.** Each invocation spends Charlotte AI credits. The `Product`
-  condition is what keeps an all-detections trigger from draining credits; set a
+  condition is what keeps an all-detections trigger from draining credits. Set a
   per-action credit limit as a second guard.
 - **Eligibility.** AgentWorks and Charlotte AI credits require a qualifying Falcon
   license and the Charlotte AI credits opt-in; a workflow that invokes an agent will
@@ -118,5 +130,5 @@ CIDs, that is a Falcon Foundry app rather than a standalone workflow. An app-sco
 workflow calls its own agent by the portable alias `id: ai_agents.<agent name>`,
 which the Foundry API resolves per CID at deploy (see the `crowdstrike-falcon-foundry`
 plugin). A standalone Fusion workflow has no app to resolve that alias against, so
-it must use the CID-specific agent action ID discovered above — do not use the
+it must use the CID-specific agent action ID discovered above. Do not use the
 `ai_agents.` alias in a standalone workflow.

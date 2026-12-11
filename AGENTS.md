@@ -70,7 +70,7 @@ The skills are markdown instructions plus Python scripts — no plugin runtime i
 3. **Follow the discipline rules**, which are not optional:
    - Resolve real action IDs from the Common Action IDs table in `skills/authoring/SKILL.md` first, then `action_search.py --search` for anything the table doesn't list — never guess. IDs are opaque catalog identifiers.
    - Never write `PLACEHOLDER_*` values. Resolve every ID before authoring.
-   - Give every new action a `version_constraint`: `~<major>` of its `semantic_version` (`~0` when it declares none). It's required on class-based actions; on others it's recommended but changes the action's output paths, so when you add one to an existing workflow, shorten that action's `${data['...']}` references in the same edit.
+   - Give every new action a `version_constraint`: `~<major>` of its `semantic_version` (`~0` when it declares none). It's required on class-based actions. On some others it changes the action's output paths: adding one to Device Query, Get device details, or Event Query means shortening that action's `${data['...']}` references in the same edit. The Charlotte AI LLM action keeps its long path either way (see `skills/authoring/references/best-practices.md`).
    - Validate after authoring (`validate.py`) and again as a deploy pre-flight.
    - A workflow must be released before it can execute.
 4. **Check `use-cases/`** for a matching pattern before starting — each file documents the trigger, key actions, and steps for a common scenario.
@@ -118,7 +118,7 @@ python skills/deployment/scripts/release_workflow.py --id <definition_id>
 python skills/execution/scripts/trigger_workflow.py --id <definition_id> --params '{"device_id":"abc123"}' --wait
 ```
 
-Pick the trigger type with `skills/authoring/scripts/trigger_search.py --list`. `trigger.type` accepts five values: On demand, Signal, Scheduled, SubModel, and Inbound webhook — an unrecognized one is rejected at import. Inbound webhook is the structural odd one out: no `event:` field, a `webhook_config` block (payload schema, authentication, optional caller-IP allowlist), and a URL that Fusion generates server-side and that isn't part of the exported definition.
+Pick the trigger type with `skills/authoring/scripts/trigger_search.py --list`. A workflow's `trigger.type` is one of four values: On demand, Signal, Scheduled, and Inbound webhook. (`SubModel` is the loop-internal trigger in the JSON model. It imports, then fails release, so never use it as a workflow trigger. To call one workflow from another, give the child an On demand trigger.) Inbound webhook is the structural odd one out: no `event:` field, a `webhook_config` block (payload schema, authentication, optional caller-IP allowlist), and a URL that Fusion generates server-side and that isn't part of the exported definition.
 
 ### Working with an Existing Workflow
 
@@ -159,8 +159,8 @@ Quality matters more than speed. Specifically:
 
 - **Never log credentials.** Credentials load from environment variables or the TOML profile (see Prerequisites) — never hardcode them, echo them, or commit them. The setup script reads the secret with masked input and writes a `600`-permission file.
 - **The console-credential boundary.** A workflow can be authored outside the console, but any `config_id` / `definition_id` / `config_name` it references must already exist in the target CID (created in the Falcon console). Discover existing config IDs; do not invent them. Document the dependency when the config does not yet exist.
-- **Input validation.** Workflows that trigger response actions (contain host, disable account) act on real assets. Validate trigger parameters and guard against empty/missing required params, which are a top cause of failed or misdirected executions.
-- **`version_constraint` discipline.** Give every new action a `version_constraint` (required on class-based actions): the tilde range for the major component of its `semantic_version` (`~1` for `1.x.y`, `~0` for `0.x.y` or when no version is declared, `~2` for `2.x.y`). Confirm with `action_search.py --details` rather than assuming `~1` — many actions sit at major version 0. Pinning shortens an action's output paths (see `skills/authoring/references/yaml-schema.md`), which is why some bundled console exports leave it off.
+- **Input validation.** Workflows that trigger response actions (contain host, disable account) act on real assets. Validate trigger parameters and guard against empty or wrong values: a missing required parameter is rejected at execute, but an empty or wrong one runs and can fail or act on the wrong asset.
+- **`version_constraint` discipline.** Give every new action a `version_constraint` (required on class-based actions): the tilde range for the major component of its `semantic_version` (`~1` for `1.x.y`, `~0` for `0.x.y` or when no version is declared, `~2` for `2.x.y`). Confirm with `action_search.py --details` rather than assuming `~1` — many actions sit at major version 0, including the roughly 2,500 vendor HTTP templates. A wrong pin passes import and fails release. Pinning shortens some actions' output paths (see `skills/authoring/references/best-practices.md`), which is why some bundled console exports leave it off.
 
 ## Cross-Plugin Boundary
 

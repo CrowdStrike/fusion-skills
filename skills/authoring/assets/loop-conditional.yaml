@@ -89,7 +89,7 @@ loops:
                     - UpdateVariableTypeA
                 properties:
                     PLACEHOLDER_INPUT: ${data['PLACEHOLDER_ARRAY_PARAM.#.item_value']}
-                version_constraint: ~1
+                version_constraint: PLACEHOLDER_VERSION_CONSTRAINT   # ~<major> of semantic_version from action_search.py --details
             ActionTypeB:
                 id: PLACEHOLDER_ACTION_B_ID
                 name: PLACEHOLDER_ACTION_B_NAME
@@ -97,7 +97,7 @@ loops:
                     - UpdateVariableTypeB
                 properties:
                     PLACEHOLDER_INPUT: ${data['PLACEHOLDER_ARRAY_PARAM.#.item_value']}
-                version_constraint: ~1
+                version_constraint: PLACEHOLDER_VERSION_CONSTRAINT   # ~<major> of semantic_version from action_search.py --details
             ActionTypeC:
                 id: PLACEHOLDER_ACTION_C_ID
                 name: PLACEHOLDER_ACTION_C_NAME
@@ -105,7 +105,7 @@ loops:
                     - UpdateVariableTypeC
                 properties:
                     PLACEHOLDER_INPUT: ${data['PLACEHOLDER_ARRAY_PARAM.#.item_value']}
-                version_constraint: ~1
+                version_constraint: PLACEHOLDER_VERSION_CONSTRAINT   # ~<major> of semantic_version from action_search.py --details
             UpdateVariableTypeA:
                 id: 6c6eab39063fa3b72d98c82af60deb8a
                 class: UpdateVariable

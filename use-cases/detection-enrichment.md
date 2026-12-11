@@ -46,15 +46,14 @@ two real Content Library playbooks:
 
 ## Key Actions
 
-The comment, case, tag, and variable actions and their constraints are taken directly from the
-domain-enrichment example. The Cloud HTTP Request constraint is the value verified in the
-authoring skill's Common Action IDs table (the url-zscaler example omits `version_constraint`, so
-confirm it with `action_search.py --details` if an import rejects it).
+The comment, case, tag, and variable actions are taken directly from the domain-enrichment
+example. The Cloud HTTP Request constraint is the value in the authoring skill's Common Action IDs
+table, and the url-zscaler example pins its HTTP Request `~1` too.
 
 | Action | `id` | version_constraint |
 |--------|------|--------------------|
 | Cloud HTTP Request (`Inline.HTTPRequest`) | `1ba474f407d9228fc8fa02cdce8ae8ef` | `~1` |
-| Add comment to alert | `7b77cb5d5ff2651cc51c7c4c610d54d1` | `~0` |
+| Add comment to alert | `7b77cb5d5ff2651cc51c7c4c610d54d1` | `~1` (the catalog reports `semantic_version` 1.0.2; Content Library exports pin `~0`, and it has no outputs, so either releases) |
 | Add Comment to Case | `a16f4fdd1b244b0bfeecd47e25dbe0e0` | `~1` |
 | Add tags to case | `696f57b7cdcd475e5c56e6196836ee39` | `~1` |
 | Create variable | `702d15788dbbffdf0b68d8e2f3599aa4` | `~1` |
