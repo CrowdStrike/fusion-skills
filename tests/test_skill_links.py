@@ -1,4 +1,4 @@
-"""Links in skill markdown (SKILL.md and references) and use cases must resolve.
+"""Links in skill markdown (SKILL.md and references) and use cases must resolve, anchors included.
 
 Outside a full-repo install, a skill can be installed on its own: the
 ~/.agents/skills/ setup for Codex symlinks each skill separately, and
@@ -40,11 +40,12 @@ def _skill_links(skills_root=_SKILLS):
             with open(path, encoding="utf-8") as f:
                 for lineno, line in enumerate(f, 1):
                     for target in _LINK.findall(line):
-                        if re.match(r"[a-z]+:|#", target):
+                        if re.match(r"[a-z]+:", target):
                             continue
+                        file_part = target.split("#")[0].split("?")[0]
                         resolved = os.path.normpath(os.path.join(
-                            os.path.dirname(path), target.split("#")[0].split("?")[0]
-                        ))
+                            os.path.dirname(path), file_part
+                        )) if file_part else path
                         yield f"{rel}:{lineno}", target, resolved, skill_dir
 
 
@@ -72,6 +73,57 @@ def test_scan_resolves_reference_links_from_their_own_directory(tmp_path):
         if os.path.commonpath([resolved, skill_dir]) != skill_dir
     ]
     assert outside == ["skills/demo/references/guide.md:2 -> ../../other/SKILL.md"]
+
+
+def _anchors(path):
+    """GitHub-style anchors for every heading in a markdown file, outside code fences."""
+    anchors, seen, in_fence = set(), {}, False
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if line.lstrip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            match = None if in_fence else re.match(r"#{1,6}\s+(.*?)\s*$", line)
+            if match:
+                slug = re.sub(r"[^\w\- ]", "", match.group(1).lower()).replace(" ", "-")
+                count = seen.get(slug, 0)
+                seen[slug] = count + 1
+                anchors.add(slug if count == 0 else f"{slug}-{count}")
+    return anchors
+
+
+def _broken_anchors(skills_root=_SKILLS):
+    """Links whose #section names no heading in the target file (or the same file)."""
+    return [
+        f"{loc} -> {target}"
+        for loc, target, resolved, _ in _skill_links(skills_root)
+        if "#" in target and resolved.endswith(".md") and os.path.isfile(resolved)
+        and target.split("#", 1)[1] not in _anchors(resolved)
+    ]
+
+
+def test_link_anchors_exist():
+    """A #section in a skill's link, same-page or cross-file, must name a real heading."""
+    offenders = _broken_anchors()
+    assert not offenders, f"links point at missing headings: {offenders}"
+
+
+def test_anchor_check_reads_headings_not_code(tmp_path):
+    """Headings slug GitHub's way, repeats get -1, and a '#' line in a code fence isn't a heading."""
+    skill = tmp_path / "skills" / "demo"
+    (skill / "references").mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "## Keeping the secret: in 1Password\n## Notes\n## Notes\n"
+        "```\n# not-a-heading\n```\n"
+        "[a](#keeping-the-secret-in-1password) [b](#notes-1) [c](#not-a-heading)\n"
+    )
+    (skill / "references" / "page.md").write_text(
+        "[d](../SKILL.md#notes) [e](../SKILL.md#missing)\n"
+    )
+    assert _broken_anchors(str(tmp_path / "skills")) == [
+        "skills/demo/SKILL.md:7 -> #not-a-heading",
+        "skills/demo/references/page.md:1 -> ../SKILL.md#missing",
+    ]
 
 
 def test_link_targets_exist():
