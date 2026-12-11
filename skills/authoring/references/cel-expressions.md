@@ -143,6 +143,8 @@ int((cs.timestamp.parse(data['Trigger.ObservedTime'], 'RFC3339') - duration('1h'
 ```
 `.getMilliseconds()` on a duration returns the **total** milliseconds, not a 0–999 component. Verified live: an `ObservedTime` of `2026-08-21T12:00:00Z` yields `1787313600000` (end) and `1787310000000` (start, one hour earlier).
 
+For a time-scoped Event Search link, don't invent `start=`/`end=` query parameters: splice these values into the URL-encoded `setTimeInterval(end="…",start="…")` call as [use-cases/case-management.md](../../../use-cases/case-management.md) shows.
+
 ---
 
 ## YAML quoting rules — critical gotchas
