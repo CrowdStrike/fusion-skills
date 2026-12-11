@@ -404,6 +404,51 @@ class TestSearchActions:
         assert results == []
 
 
+class TestNamespaceSearch:
+    """RTR actions are named for what they do, so 'RTR' searches the namespace."""
+
+    CATALOG = [
+        {"id": "f1", "name": "Test RTR Custom Command", "vendor": "CrowdStrike Test",
+         "namespace": "rtr.custom_command"},
+        {"id": "s1", "name": "BitLocker", "vendor": "CrowdStrike",
+         "namespace": "rtr.custom_script"},
+        {"id": "b2", "name": "Retrieve running processes", "vendor": "CrowdStrike",
+         "namespace": "rtr.list_processes"},
+        {"id": "b1", "name": "Get file", "vendor": "CrowdStrike", "namespace": "rtr.get_file"},
+        {"id": "x", "name": "Contain device", "vendor": "CrowdStrike",
+         "namespace": "containment"},
+        {"id": "y", "name": "Order RTR report", "vendor": "Other", "namespace": "other.rtr"},
+        # Contains "rtr." but isn't in the rtr namespace.
+        {"id": "z", "name": "Status", "vendor": "Other", "namespace": "ecs.rtr.status"},
+    ]
+
+    @pytest.mark.parametrize("query", ["RTR", "rtr", "Real Time Response", "real-time  response"])
+    def test_rtr_query_returns_the_rtr_namespace_built_ins_first(self, monkeypatch, query):
+        monkeypatch.setattr(action_search, "_paginate_all", lambda progress=False: self.CATALOG)
+        fql = MagicMock()
+        monkeypatch.setattr(action_search, "_fql_search", fql)
+        ids = [r["id"] for r in action_search.search_actions(query)]
+        assert ids == ["b1", "b2", "s1", "f1"]
+        fql.assert_not_called()
+
+    def test_vendor_filter_applies_to_the_namespace_search(self, monkeypatch):
+        monkeypatch.setattr(action_search, "_paginate_all", lambda progress=False: self.CATALOG)
+        ids = [r["id"] for r in action_search.search_actions("RTR", vendor_filter="crowdstrike test")]
+        assert ids == ["f1"]
+
+    def test_other_queries_still_search_by_name(self, monkeypatch):
+        fql = MagicMock(return_value=[{"id": "x", "name": "Contain device"}])
+        monkeypatch.setattr(action_search, "_fql_search", fql)
+        assert [r["id"] for r in action_search.search_actions("rtr report")] == ["x"]
+        fql.assert_called_once()
+
+    def test_summary_marks_a_test_fixture(self):
+        fixture = action_search.format_action_summary(self.CATALOG[0])
+        real = action_search.format_action_summary(self.CATALOG[2])
+        assert "test fixture" in fixture and "fails release" in fixture
+        assert "test fixture" not in real
+
+
 class TestGetActionDetails:
     """Test single-action lookup."""
 

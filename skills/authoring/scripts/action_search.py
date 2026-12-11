@@ -330,6 +330,38 @@ def _client_side_search(query, vendor_filter=None):
     return out
 
 
+# Queries that name an action family by its namespace rather than its action
+# names. The Real Time Response actions are called "Retrieve running processes",
+# "Get file", and so on, so a name search for "RTR" finds only the CrowdStrike
+# Test fixture. FQL can't filter on namespace (live: "namespace is an unknown
+# property"), so these scan the cached catalog instead.
+_NAMESPACE_ALIASES = {
+    "rtr": "rtr.",
+    "real time response": "rtr.",
+    "real-time response": "rtr.",
+}
+TEST_VENDOR = "CrowdStrike Test"
+
+
+def _namespace_for(query):
+    """Return the namespace prefix a query names, or None."""
+    return _NAMESPACE_ALIASES.get(" ".join(query.lower().split()))
+
+
+def _namespace_search(prefix, vendor_filter=None):
+    """Return catalog actions whose namespace starts with *prefix*, real ones first."""
+    out = [r for r in _paginate_all(progress=True)
+           if (r.get("namespace") or "").startswith(prefix)
+           and (not vendor_filter or r.get("vendor", "").lower() == vendor_filter.lower())]
+    # Built-in commands first (Retrieve running processes, Get file, ...), then
+    # the CID's custom scripts, then any test fixture.
+    return sorted(out, key=lambda r: (
+        r.get("vendor") == TEST_VENDOR,
+        (r.get("namespace") or "").endswith(".custom_script"),
+        r.get("name", ""),
+    ))
+
+
 def search_actions(query, vendor_filter=None):
     """Search activities by name.  Uses FQL server-side filter first, then
     falls back to a smart client-side filter.
@@ -340,6 +372,10 @@ def search_actions(query, vendor_filter=None):
       2. Client-side filter that small set for the full multi-word query
     This avoids the slow full-catalog scan entirely.
     """
+    namespace = _namespace_for(query)
+    if namespace:
+        return _namespace_search(namespace, vendor_filter=vendor_filter)
+
     # Fast path — server-side FQL with the full query
     results = _fql_search(query, vendor_filter=vendor_filter)
     if results is not None and len(results) > 0:
@@ -422,6 +458,8 @@ def format_action_summary(action):
     category = action.get("category", "")
     vendor = action.get("vendor", "")
     vendor_tag = f" [{vendor}]" if vendor and vendor != "CrowdStrike" else ""
+    if vendor == TEST_VENDOR:
+        vendor_tag += " (test fixture: fails release, don't use)"
     lines = [f"  {name}{vendor_tag}"]
     lines.append(f"    ID       : {aid}")
     if category:

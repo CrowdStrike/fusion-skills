@@ -91,6 +91,8 @@ The shipped `examples/threat-intel/domain-enrichment-pulsedive.yaml` builds its 
 
 ### RTR (Real Time Response) actions
 - RTR actions run commands on endpoints: process listing, file retrieval, memory dump
+- They're named for what they do ("Retrieve running processes", "Retrieve active network connections", "Get file"), so `action_search.py --search "RTR"` returns the whole `rtr.*` namespace: built-in commands first, then the CID's custom scripts. A `[CrowdStrike Test]` result such as "Test RTR Custom Command" is a test fixture and fails release.
+- They take no `class`. Writing the namespace as one (`class: rtr.list_processes`) fails release, while the same action with no `class` releases (both confirmed live).
 - They require an active sensor connection — if the host is offline, the action will fail
 - Some RTR actions require elevated permissions (e.g., `runscript`, `put`)
 
