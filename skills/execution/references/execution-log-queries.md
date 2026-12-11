@@ -6,9 +6,9 @@ monitoring. This complements the `execution` skill's per-execution API scripts
 (`get_execution_results.py`, `monitor_execution.py`): those inspect one known
 execution; these queries analyze the whole population.
 
-> **Verified** against a live `fusion` export (2,134 execution-log records) and a
-> live US-2 query. Field names, log types/subtypes, `status` values, and the
-> error-code saved function below are confirmed real. `Trigger.Category` *values*
+> **Verified** against a live `fusion` export (2,134 execution-log records) and
+> live US-2 queries over 30 days. Field names, log types/subtypes, `status` values,
+> and the error-code saved function below are confirmed real. `Trigger.Category` *values*
 > vary by tenant — treat the examples as illustrative and confirm against your own
 > data.
 
@@ -29,9 +29,9 @@ All Fusion execution data carries these top-level fields:
 | `cid` | Customer ID |
 | `definition_id` / `definition_name` / `definition_version` | Workflow identity |
 | `execution_id` | Execution ID |
-| `execution_log_type` | `summary` (one per execution) or `details` (one per action) |
-| `execution_log_subtype` | `start`, `end`, `loop_start`, or `loop_end` |
-| `status` | `Succeeded` or `Failed` (also transient `In progress`, `Action required`) |
+| `execution_log_type` | `summary` (one per execution), `details` (one per action), or `condition` (one per evaluated condition) |
+| `execution_log_subtype` | `start`, `end`, `loop_start`, `loop_end`, or `skipped_scheduled_execution` |
+| `status` | `Succeeded` or `Failed`; `Canceled` on `summary` end records of a canceled run; `Throttled` on `details` records of a throttled action |
 | `start_timestamp` / `end_timestamp` | Execution start/end (ISO 8601) |
 | `parent_execution_id` / `root_execution_id` | Set on loop iterations and sub-workflows |
 | `action.name` / `action.vendor` / `action.error_message` / `action.error_code` | Per-action details (`details` records) |
@@ -47,6 +47,16 @@ flat names. Real values seen in one tenant: `Schedule`, `Investigatable/NGSIEM`
 `CloudSecurityAssessment/Configuration`, `CustomIOAMonitor/BasicProcess`,
 `OnDemand`. A filter like `Category = "Detection"` matches nothing; confirm the
 exact strings in your tenant with the distinct-values query below.
+
+**These values differ from the execution-results API.** Over 30 days of one
+tenant's log, `In progress` and `Action required` never appeared as a `status`.
+The log records a successful run as `Succeeded` where the results API (and
+`get_execution_results.py`) says `Completed`, and a canceled run as `Canceled`
+where the results API says `Failed`. `Throttled` appears only on `details`
+records, never on a `summary`.
+
+**API scope.** Running these queries through the API needs **NGSIEM**: Write to
+start the query job and Read to fetch its results.
 
 ## Exclude loop iterations
 

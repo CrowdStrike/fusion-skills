@@ -2,8 +2,14 @@
 Fetch results for a CrowdStrike Fusion workflow execution.
 
 Given an execution ID (returned by trigger_workflow.py), retrieve the current
-status and output of that execution. This performs a single fetch — use
-monitor_execution.py to poll until the execution reaches a terminal state.
+status of that execution and of each action it ran. This performs a single
+fetch. Use monitor_execution.py to poll until the execution reaches a terminal
+state.
+
+The record has no top-level output. Each action's output is in
+activities[].result, and a failed action carries activities[].error_code and
+activities[].error_message. A workflow that declares output_fields also
+returns output_data.
 
 Usage:
     python get_execution_results.py --execution-id <exec_id>
@@ -31,15 +37,44 @@ from auth import get_client  # pylint: disable=wrong-import-position
 # Fix Windows console encoding
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-# Terminal statuses returned by the execution-results API. The API returns
-# capitalized values; callers should match case-insensitively. "ActionRequired"
-# is terminal for polling purposes — it waits on human input and won't progress
-# on its own. Live testing confirmed a normal successful execution reports
-# "Completed" (not "Succeeded") at the top level — both are treated as success
-# below via SUCCESS_STATUSES; "succeeded" is kept for forward/back compat in
-# case another execution path ever returns it.
+# Terminal statuses of the execution-results API's top-level `status`, matched
+# case-insensitively after removing spaces (normalize_status). Live, a run
+# ends "Completed" or "Failed", and a canceled run also reads "Failed" here
+# (its canceled action carries error_code 499). The docs list the workflow
+# statuses as Completed, Failed, In progress, and Action required. "Action
+# required" is terminal for polling: it waits on human input and won't
+# progress on its own. "Succeeded", "Canceled", and "NonRecoverable" are
+# values of the execution search filter and the execution log, kept here in
+# case a results record ever reports one.
 TERMINAL_STATUSES = {"succeeded", "completed", "failed", "canceled", "nonrecoverable", "actionrequired"}
 SUCCESS_STATUSES = {"succeeded", "completed"}
+
+
+def normalize_status(status):
+    """Lower-case a status and drop spaces, so "Action required" and
+    "ActionRequired" compare equal."""
+    return str(status or "").replace(" ", "").lower()
+
+
+def summarize(result):
+    """Return printable lines for an execution record: each failed action's
+    error, and the workflow's output_data when it has any."""
+    lines = []
+    for act in result.get("activities") or []:
+        if act.get("error_code") or act.get("error_message"):
+            name = act.get("name") or act.get("node_id") or "?"
+            code = act.get("error_code", "")
+            lines.append(f"  Failed action: {name} ({act.get('status', '?')}, "
+                         f"error {code}): {act.get('error_message', '')}")
+    output = result.get("output_data")
+    if output:
+        lines.append(f"  Output data:\n{json.dumps(output, indent=4)}")
+    # A run still in progress, or paused at a human-input step, has no error to
+    # find yet, so the debugging hint is only for a failed run.
+    if not lines and normalize_status(result.get("status")) == "failed":
+        lines.append("  No action reported an error. Run with --json and read "
+                     "activities[].status and activities[].result.")
+    return lines
 
 
 def fetch_results(execution_id):
@@ -48,7 +83,8 @@ def fetch_results(execution_id):
 
     FalconPy returns the standard {body: {resources: [...], errors: [...]}}
     envelope. The execution-results endpoint puts the execution record (status,
-    output, etc.) in resources[0]. Returns (success, message, result_dict).
+    activities, and output_data when declared) in resources[0]. Returns
+    (success, message, result_dict).
     """
     try:
         client = get_client()
@@ -98,9 +134,8 @@ def main():
     status = result.get("status", "?")
     print(f"\n  Execution {args.execution_id}")
     print(f"  Status: {status}")
-    output = result.get("output", {})
-    if output:
-        print(f"  Output:\n{json.dumps(output, indent=4)}")
+    for line in summarize(result):
+        print(line)
 
 
 if __name__ == "__main__":

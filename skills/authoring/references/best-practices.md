@@ -44,6 +44,37 @@ what the detection actually carries.
 Always create a `WorkflowCustomVariable` with enough fields to report success/failure
 per item. Include the input value (e.g., `device_id`) so callers can correlate results.
 
+### Give every response action a failure path
+When an action changes something (contains a host, revokes sessions, disables an account, runs an RTR command), decide what happens when it fails, and make the workflow say so. Without a failure path, a failed revocation leaves that user's tracking variable half-filled, and a notification after containment can claim a host was contained when it wasn't.
+
+- **Store plugin and response actions** (Okta, Slack, ServiceNow, Contain device): an error fails the action and skips every node after it, so set `continue_on_error: true` and branch on the outcome. If the action returns data on success, branch on a field that's present only then. `yaml-schema.md` ("Third-party / plugin actions") shows this for Okta Get User: `data[?'OktaGetUser.body.id'].orValue('') != ''`. Many response actions return nothing on success (Contain device and Okta - Revoke Sessions return no output), so branch on the action's own entry in the run's error list instead: `data['Workflow.Execution.Errors'] != null && data['Workflow.Execution.Errors'].exists(e, e.SourceNodeID == 'ContainDevice')` means that node failed.
+- **HTTP Actions**: a 4xx or 5xx response completes the action normally, so branch on a 2xx `response_status_code` (an endpoint can return 204 with no body) before reading body fields. See `http-actions.md`.
+
+Send the failed branch somewhere a person will see it: record the item as failed in `WorkflowCustomVariable`, or send a notification that names the failure. Only report success on the branch where the action succeeded.
+
+**`continue_on_error` alone is not a success check.** It lets the next node run whether or not the action worked, so a Slack message placed right after it says "host contained" even when containment failed. Put a condition between the action and anything that reports success, and branch on the run's error list, filtered to that action's node ID:
+
+```yaml
+conditions:
+    contain_failed:
+        next:
+            - NotifyContainFailed
+        cel_expression: data['Workflow.Execution.Errors'] != null && data['Workflow.Execution.Errors'].exists(e, e.SourceNodeID == 'ContainDevice')
+        else:
+            - NotifyContained
+```
+
+Each entry in `Workflow.Execution.Errors` names the node that failed (`SourceNodeID`), with its `ErrorCode` and `Message`. The list covers the whole run, so a bare `size() > 0` check reports a failure whenever any earlier action failed, even when this one worked. Each loop iteration runs as its own child execution with its own list, so inside a loop the check sees only that iteration's errors. Keep the `!= null` guard, as the shipped `ip-address-enrichment-abuseipdb.yaml` does. Don't use the run's final status either: a run whose response action failed can still end `Completed`.
+
+### Write notification bodies for a person
+An email or chat message is read by an analyst, not a parser. Pasting a whole results array or object (`${data['Query.results']}`) sends unformatted JSON. Pick the fields the reader needs and put each item on its own line. `.transformList()` (see `cel-expressions.md`) builds the lines in one expression, and `.join('\\n')` puts them on separate lines:
+
+```yaml
+msg: "Indicators of concern:\n${data['Explore.results'].transformList(i, e, '- ' + e.indicator + ' (risk: ' + e.risk + ')').join('\\n')}"
+```
+
+The shipped `examples/threat-intel/domain-enrichment-pulsedive.yaml` builds its comment this way. Use the field names your data actually has, and for an Event Query, cap long lists in the query itself (`| head(20)`) rather than mailing every row.
+
 ---
 
 ## Action selection
@@ -117,20 +148,28 @@ The middle segment is the action's `Namespace` from `action_search.py --details`
 Pin `~1` and keep the long path, and release fails with
 `property "..." contains unknown variable "DeviceQuery.Device.query.devices"`.
 
-**So adding a `version_constraint` to an existing workflow is a two-part edit:**
-add the pin *and* shorten every `${data['...']}` reference to that action. Doing
-only the first produces YAML that imports and then fails at release. Confirmed
-against a live tenant for Device Query, Get device details, and Event Query.
+**So adding a `version_constraint` to Device Query, Get device details, or Event
+Query is a two-part edit:** add the pin *and* shorten every `${data['...']}`
+reference to that action. Doing only the first produces YAML that imports and then
+fails at release. Confirmed against a live tenant for those three.
+
+**It doesn't hold for every action.** The Charlotte AI LLM Completion action keeps
+its long path whether pinned to `~0` or unpinned:
+`${data['<node>.FaaS.nlpassistantapi.llminvocator_handler.completion']}` released
+both ways, and the short `${data['<node>.completion']}` failed release (code 2000).
+`action_search.py --details` prints the long form as its `Output path` line when an
+action has one. For an action not listed here, keep the path form the shipped
+examples use, and check with a release in a test CID before changing it.
 
 ---
 
 ## YAML authoring gotchas
 
 ### Workflow names must be unique per CID
-When re-importing a workflow, either:
-- Delete the existing definition first, or
-- Change the name in the YAML, or
-- Use the `name` query parameter on the import endpoint to override
+When re-importing a workflow, keep the name and re-import with
+`import_workflows.py --replace` (it deletes the same-name definition, then imports),
+or delete the existing definition first with `delete_workflow.py`. Don't rename it
+to get past the duplicate check: the old definition stays orphaned in the CID.
 
 ### PLACEHOLDER markers
 Templates use `PLACEHOLDER_*` markers. The `validate.py` pre-flight check catches these.
@@ -202,15 +241,20 @@ python skills/execution/scripts/trigger_workflow.py --id <def_id> --params '{"ke
 
 ### Execution statuses
 
-| Status | Meaning |
-|--------|---------|
-| `In progress` | Still running |
-| `Completed` | Completed successfully (the usual success status) |
-| `Succeeded` | Completed successfully |
-| `Failed` | One or more actions failed |
-| `ActionRequired` | Waiting for human input |
-| `Canceled` | Manually canceled |
-| `NonRecoverable` | Permanent failure |
+The execution-results API (`get_execution_results.py`, `trigger_workflow.py
+--wait`) and the `fusion` execution log use different words for the same run.
+Match on the source you're reading. The scripts compare statuses ignoring case
+and spaces.
+
+| Run outcome | Results API `status` | Execution log `status` |
+|-------------|----------------------|------------------------|
+| Still running | `In progress` | no status (the `summary` start record has none) |
+| Waiting for human input | `Action required` | no status until the run ends |
+| Succeeded | `Completed` | `Succeeded` |
+| An action failed | `Failed` (the action carries `error_code` and `error_message`) | `Failed` |
+| Canceled from the console or API | `Failed` (the canceled action carries `error_code` 499) | `Canceled` on the `summary` end record |
+
+See `../../execution/SKILL.md` and `../../execution/references/execution-log-queries.md`.
 
 ### Rate limiting
 CrowdStrike API: 6,000 requests/minute per CID. This applies to all workflow API
@@ -260,7 +304,12 @@ Install and configure the app in the CrowdStrike Store before using those action
 | Limit | Value |
 |-------|-------|
 | Loop iterations | 100,000 max |
-| Execution window | 7 days max |
-| Function call timeout | 15 minutes |
+| Python Script action | 60 s timeout |
+| Event Query action | 1,800 s (30 min) timeout |
+| HTTP Request action | 30 s default timeout, set per action and per retry |
 | API rate limit | 6,000 req/min per CID |
 | HTTP action response | 10 MB max, must be JSON object |
+
+The timeouts come from the
+[Falcon Fusion actions docs](https://docs.crowdstrike.com/access?ft:originId=p7d19355). The docs give no
+overall execution-time cap for a workflow.

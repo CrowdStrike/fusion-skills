@@ -27,6 +27,7 @@ actions:
     PLACEHOLDER_ACTION_LABEL:
         id: PLACEHOLDER_ACTION_ID
         name: PLACEHOLDER_ACTION_DISPLAY_NAME
+        version_constraint: PLACEHOLDER_VERSION_CONSTRAINT   # ~<major> of semantic_version from action_search.py --details
         properties:
             PLACEHOLDER_INPUT_FIELD: ${data['PLACEHOLDER_PARAM_1']}
 output_fields: []

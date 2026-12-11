@@ -23,9 +23,19 @@ time-window condition → set status → comment.
 
 ## Pattern
 
-1. **Trigger on the identity detection.** The example uses a **Signal** trigger named
-   `Detection > Identity Detection` with `event: Investigatable/IDP` and
-   `version_constraint: ~0`. This fires the workflow on each Identity Protection detection.
+1. **Trigger on the identity detection.** Use a **Signal** trigger named
+   `Detection > Identity Detection` with `event: Investigatable/IDP`. It fires the workflow on
+   each Identity Protection detection. The trigger's `version_constraint` picks where its fields
+   live (see the namespace table in `trigger-types.md`), and either form releases if you stay
+   consistent:
+   - **`~1`** (the form `trigger_search.py --fields Investigatable/IDP` lists): fields are under
+     `Trigger.Detection.IDP.*`, such as `Trigger.Detection.IDP.DetectName`,
+     `.SourceAccountObjectSid`, `.SourceAccountName`, and `.EndTime`, and the detection ID is
+     `Trigger.Detection.DetectionID`. Console-built Identity workflows use this form.
+   - **`~0`** (the form the shipped example uses): fields are under
+     `Trigger.Category.Investigatable.Product.IDP.*`, and the detection ID is
+     `Trigger.Category.Investigatable.InvestigatableID`. The steps below quote the example, so
+     they use this form. With `~1`, swap each path for its `Trigger.Detection.*` equivalent.
 2. **Gate on detection name (optional but recommended).** The example's first condition is an FQL
    `expression` on `Trigger.Category.Investigatable.Product.IDP.DetectName`, matching only
    `Password Brute Force attack (Active Directory)` and `...(web-based)` so the automation scopes
@@ -51,21 +61,22 @@ time-window condition → set status → comment.
 
 ## Key Actions
 
-The `id` and `version_constraint` values below are taken directly from the source example YAML.
+The `id` values below are taken directly from the source example YAML.
 
 | Action | `id` | version_constraint |
 |--------|------|--------------------|
 | Get user identity context | `19c7e2af0a24f468be7797fe180c8329` | `~1` |
-| Set detection status | `beb56cc40d334583671ca91e6e390056` | `~0` |
-| Add comment to detection | `7b77cb5d5ff2651cc51c7c4c610d54d1` | `~0` |
+| Set detection status | `beb56cc40d334583671ca91e6e390056` | `~1` |
+| Add comment to detection | `7b77cb5d5ff2651cc51c7c4c610d54d1` | `~1` |
 
-**Note:** the "Set detection status" action omits `version_constraint` in the example YAML (the
-platform defaults it), but the correct explicit value is `~0` per the action catalog via
-`action_search.py --details`.
+**Note:** the catalog (`action_search.py --details`) reports `semantic_version` 1.0.2 for Set
+detection status and Add comment to detection, so the rule gives `~1`, the value console-built
+workflows pin. The Content Library example pins Add comment `~0` and leaves Set detection status
+unpinned. Neither action has outputs, so the pin doesn't change any path, and the example still
+releases. Use `~1` for new work.
 
-The trigger's Signal event value (`Investigatable/IDP`) and all `${Trigger.Category.Investigatable...}`
-references are taken from the example; keep them exact, since they bind to the Identity Detection
-signal's data shape.
+Keep the trigger's Signal event value (`Investigatable/IDP`) exact. Keep every trigger field path
+in the namespace that matches the trigger's pin (step 1).
 
 ## When to Route Elsewhere
 

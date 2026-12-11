@@ -22,3 +22,4 @@ crowdstrike-falcon-fusion-*.zip
 
 # Local Atlassian/Jira pull artifacts (never commit — may contain internal content)
 pages-jira/
+live-run-results/

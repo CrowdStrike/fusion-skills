@@ -8,9 +8,9 @@ and YAML quoting rules learned from building our 30 production workflows.
 
 ## Where CEL is used
 
-- **`cel_expression`** key in `conditions` blocks — routing logic
-- **HTTP Action bodies** — data transformation before sending to external APIs
-- **Property templates** — complex computed values in `${...}` expressions
+- `cel_expression` key in `conditions` blocks for routing logic
+- HTTP Action bodies for data transformation before sending to external APIs
+- Property templates for complex computed values in `${...}` expressions
 
 ---
 
@@ -23,7 +23,7 @@ and YAML quoting rules learned from building our 30 production workflows.
 | `<`, `>`, `<=`, `>=` | Comparison | `data['score'] >= 80` |
 | `&&` | Logical AND | `a == 'x' && b == 'y'` |
 | `\|\|` | Logical OR | `a == 'x' \|\| a == 'y'` |
-| `!` | Logical NOT | `!cs.cidr.valid(data['ip'])` |
+| `!` | Logical NOT | `!cs.ip.valid(data['ip'])` |
 | `? :` | Ternary | `(x != null ? x : 'default')` |
 | `in` | Membership | `'admin' in data['roles']` |
 | `+` | String concat / list concat | `data['a'] + data['b']` |
@@ -47,14 +47,14 @@ list.distinct()              # De-duplicate: ['a','b','a'].distinct() → ['a','
 ${data['DuplicateNGSIEMDetectionsQuery.results'].filter(e, e.alerted_before == true)[0].previous_alert_id.split("\n").distinct()}
 ```
 
-**Real example** (from RAN-004 — extracting host IDs from ThreatGraph results):
+**Real example** (from RAN-004, extracting host IDs from ThreatGraph results):
 ```
 ${data['GetDevicesIPv4.Connections'].map(item, item.HostID)}
 ```
 
 **Prefer `.transformList()` over a workflow Loop for array reshaping.** When you
 need to reshape an array before handing it to an action — e.g. adding multiple
-events or detections to a case, or building a delimited string —
+events or detections to a case, or building a delimited string,
 `.transformList(idx, item, expr)` maps the whole array in a single action instead
 of a Loop node processing one element at a time. Chain `.join('...')` to collapse
 the result to a string:
@@ -80,10 +80,20 @@ size(string)                 # Length
 
 These are extensions not in standard CEL. Discovered from our production workflows:
 
-### `cs.cidr.valid(string)` → bool
-Check if a string is a valid IPv4/IPv6 address or CIDR.
+### `cs.ip.valid(string)` → bool
+Check if a string is a valid IPv4 or IPv6 address. Use this to test whether an
+indicator is an IP.
 ```
-cs.cidr.valid(data['iocs.#'])
+cs.ip.valid(data['iocs.#'])
+```
+
+### `cs.cidr.valid(string)` → bool
+Check if a string is a valid CIDR range, such as `10.0.0.0/8`. It is **not** an
+IP check: `cs.cidr.valid('10.1.2.3')` returns `false` (confirmed by execution),
+so a bare IP fails it. Use `cs.ip.valid` for addresses
+([Reference](https://docs.crowdstrike.com/access?ft:originId=vc76f3e9)).
+```
+cs.cidr.valid(data['network'])
 ```
 
 ### `cs.string.find(string, regex)` → string
@@ -104,9 +114,17 @@ cs.map.merge([
 Combined with ternary operators, this builds conditional JSON bodies.
 
 ### `has(field)` — standard CEL
-Test if a field exists (not null).
+Test if a field is present. CEL's `has()` takes a field selection (the last step
+must be `.name`), not an index. `has(data.optional_field)` releases, and
+`has(data['optional_field'])` fails release (both confirmed live). Selecting a
+field of an indexed value is fine, as the Pulsedive example does:
+`has(data['WorkflowCustomVariable.result'].risk)`. To read a top-level value that
+may be missing, especially one whose name has dots, use the null-safe form, which
+is the preferred way:
 ```
-has(data['optional_field'])
+has(data.optional_field)
+has(data['WorkflowCustomVariable.result'].risk)
+data[?'optional_field'].orValue('none')
 ```
 
 ### `cs.timestamp.parse(string, layout)` → timestamp
@@ -115,11 +133,11 @@ Parse a time string into a timestamp. Use `'RFC3339'` for the ISO-8601 times Fus
 cs.timestamp.parse(data['Trigger.ObservedTime'], 'RFC3339')
 ```
 
-Combine it with standard CEL `timestamp()` and `duration()` for time math. To get **Unix epoch milliseconds** — what CQL's `setTimeInterval()` and many external APIs expect — subtract the epoch and take the total milliseconds of the resulting duration, then cast to `int`:
+Combine it with standard CEL `timestamp()` and `duration()` for time math. To get **Unix epoch milliseconds** (what CQL's `setTimeInterval()` and many external APIs expect), subtract the epoch and take the total milliseconds of the resulting duration, then cast to `int`:
 ```
 int((cs.timestamp.parse(data['Trigger.ObservedTime'], 'RFC3339') - timestamp('1970-01-01T00:00:00Z')).getMilliseconds())
 ```
-Subtract a `duration(...)` to shift the window — e.g. one hour before the detection:
+Subtract a `duration(...)` to shift the window, for example one hour before the detection:
 ```
 int((cs.timestamp.parse(data['Trigger.ObservedTime'], 'RFC3339') - duration('1h') - timestamp('1970-01-01T00:00:00Z')).getMilliseconds())
 ```
@@ -140,13 +158,13 @@ cel_expression: data['iocs.#.ioc_type'] == 'ip'
 
 **Option 2 — Single-quoted YAML string (double the inner single quotes)**:
 ```yaml
-cel_expression: '!cs.cidr.valid(data[''iocs.#'']) && cs.string.find(data[''iocs.#''], ''[A-Fa-f0-9]{64}'') != data[''iocs.#'']'
+cel_expression: '!cs.ip.valid(data[''iocs.#'']) && cs.string.find(data[''iocs.#''], ''[A-Fa-f0-9]{64}'') != data[''iocs.#'']'
 ```
 
 **Option 3 — Block scalar (safest for complex expressions)**:
 ```yaml
 cel_expression: >-
-    !cs.cidr.valid(data['iocs.#'])
+    !cs.ip.valid(data['iocs.#'])
     && cs.string.find(data['iocs.#'], '[A-Fa-f0-9]{64}') != data['iocs.#']
 ```
 
@@ -166,7 +184,7 @@ CrowdStrike's export uses `&#39;` for single quotes and `&amp;` for ampersands:
 
 ```yaml
 display:
-    - '!cs.cidr.valid(data[&#39;iocs.#&#39;]) &amp;&amp; ...'
+    - '!cs.ip.valid(data[&#39;iocs.#&#39;]) &amp;&amp; ...'
 ```
 
 When authoring manually, use plain human-readable text instead:
@@ -235,11 +253,11 @@ conditions:
 ```yaml
 conditions:
     is_ip:
-        cel_expression: cs.cidr.valid(data['iocs.#'])
+        cel_expression: cs.ip.valid(data['iocs.#'])
     is_sha256:
         cel_expression: cs.string.find(data['iocs.#'], '[A-Fa-f0-9]{64}') == data['iocs.#']
     is_domain:
-        cel_expression: "!cs.cidr.valid(data['iocs.#']) && cs.string.find(data['iocs.#'], '[A-Fa-f0-9]{64}') != data['iocs.#']"
+        cel_expression: "!cs.ip.valid(data['iocs.#']) && cs.string.find(data['iocs.#'], '[A-Fa-f0-9]{64}') != data['iocs.#']"
 ```
 
 ### Conditional JSON body building (PHI-001)

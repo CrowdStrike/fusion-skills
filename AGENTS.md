@@ -25,7 +25,7 @@ For CI or a one-off override, set environment variables instead:
 ```bash
 export FALCON_CLIENT_ID=your_client_id_here
 export FALCON_CLIENT_SECRET=your_client_secret_here
-# export FALCON_BASE_URL=https://api.us-3.crowdstrike.com  # needed outside US-1, US-2, and EU-1 (for example US-3 or GovCloud), which FalconPy discovers
+# export FALCON_BASE_URL=https://api.us-3.crowdstrike.com  # needed outside US-1, US-2, and EU-1 (for example US-3, GovCloud, or SA-1), which FalconPy discovers
 ```
 
 Verify credentials:
@@ -70,7 +70,7 @@ The skills are markdown instructions plus Python scripts — no plugin runtime i
 3. **Follow the discipline rules**, which are not optional:
    - Resolve real action IDs from the Common Action IDs table in `skills/authoring/SKILL.md` first, then `action_search.py --search` for anything the table doesn't list — never guess. IDs are opaque catalog identifiers.
    - Never write `PLACEHOLDER_*` values. Resolve every ID before authoring.
-   - Give every new action a `version_constraint`: `~<major>` of its `semantic_version` (`~0` when it declares none). It's required on class-based actions; on others it's recommended but changes the action's output paths, so when you add one to an existing workflow, shorten that action's `${data['...']}` references in the same edit.
+   - Give every new action a `version_constraint`: `~<major>` of its `semantic_version` (`~0` when it declares none). It's required on class-based actions. On some others it changes the action's output paths: adding one to Device Query, Get device details, or Event Query means shortening that action's `${data['...']}` references in the same edit. The Charlotte AI LLM action keeps its long path either way (see `skills/authoring/references/best-practices.md`).
    - Validate after authoring (`validate.py`) and again as a deploy pre-flight.
    - A workflow must be released before it can execute.
 4. **Check `use-cases/`** for a matching pattern before starting — each file documents the trigger, key actions, and steps for a common scenario.
@@ -118,26 +118,27 @@ python skills/deployment/scripts/release_workflow.py --id <definition_id>
 python skills/execution/scripts/trigger_workflow.py --id <definition_id> --params '{"device_id":"abc123"}' --wait
 ```
 
-Pick the trigger type with `skills/authoring/scripts/trigger_search.py --list`. `trigger.type` accepts five values: On demand, Signal, Scheduled, SubModel, and Inbound webhook — an unrecognized one is rejected at import. Inbound webhook is the structural odd one out: no `event:` field, a `webhook_config` block (payload schema, authentication, optional caller-IP allowlist), and a URL that Fusion generates server-side and that isn't part of the exported definition.
+Pick the trigger type with `skills/authoring/scripts/trigger_search.py --list`. A workflow's `trigger.type` is one of four values: On demand, Signal, Scheduled, and Inbound webhook. (`SubModel` is the loop-internal trigger in the JSON model. It imports, then fails release, so never use it as a workflow trigger. To call one workflow from another, give the child an On demand trigger.) Inbound webhook is the structural odd one out: no `event:` field, a `webhook_config` block (payload schema, authentication, optional caller-IP allowlist), and a URL that Fusion generates server-side and that isn't part of the exported definition.
 
 ### Working with an Existing Workflow
 
-Export a deployed definition back to YAML with `skills/deployment/scripts/export_workflow.py <definition_id>` (by default the platform strips authoring metadata such as the author's email; values you typed into action properties, like recipients or `config_id`s, stay in the export, so review it before committing). Treat your local YAML as the source of truth for edits — a re-import creates a new definition rather than updating one in place:
+Export a deployed definition back to YAML with `skills/deployment/scripts/export_workflow.py <definition_id>`. By default the export is sanitized: it drops `config_id` and `config_name`, switches `authentication_option` to `CreateNew`, and empties email `to:` lists, so it won't re-import as a working copy. Pass `--no-sanitize` to keep those values. Other values you typed into action properties (a message body, a header, a hostname) stay in either mode, so review the file before sharing or committing it. The export is the published version: `--draft` exports an unpublished draft saved in the console. Treat your local YAML as the source of truth for edits — a re-import creates a new definition rather than updating one in place:
 
 ```bash
 # Find the deployed definition and confirm its state
 python skills/deployment/scripts/query_workflows.py --search "contain"
 python skills/deployment/scripts/query_workflows.py --check-name "Contain Host on Detection"
 
-# Export a deployed definition back to YAML (e.g. to recover one authored in the console)
-python skills/deployment/scripts/export_workflow.py <definition_id> -o workflow.yaml
+# Export a deployed definition back to YAML (e.g. to recover one authored in the console).
+# --no-sanitize keeps credentials and recipients so the re-import works; review the file before committing it.
+python skills/deployment/scripts/export_workflow.py <definition_id> --no-sanitize -o workflow.yaml
 
 # Edit the local YAML, re-validate, and re-import
 python skills/authoring/scripts/validate.py workflow.yaml
 python skills/deployment/scripts/import_workflows.py workflow.yaml
 ```
 
-Re-importing a name that already exists is flagged by the duplicate check; keep the name, since renaming leaves the old definition orphaned in the CID, and re-import with `import_workflows.py --replace` (deletes the same-name definition, then imports), or delete the existing definition first with `skills/deployment/scripts/delete_workflow.py`. A re-imported definition is disabled until you release it again. Use `skills/execution/scripts/monitor_execution.py` and `get_execution_results.py` to inspect a running execution; neither can stop one, so cancel it in the Falcon console.
+Re-importing a name that already exists is flagged by the duplicate check; keep the name, since renaming leaves the old definition orphaned in the CID, and re-import with `import_workflows.py --replace` (deletes the same-name definition, then imports), or delete the existing definition first with `skills/deployment/scripts/delete_workflow.py`. `--replace` refuses an enabled definition unless you pass `--force-enabled`. Pass it without asking only for a definition ID your own import returned earlier in the session (the usual import, release, test, and fix loop). Any other enabled definition may be a production workflow, so ask the user first. `--replace` also refuses a definition whose unpublished console draft differs from its published version, since the delete would lose the draft. Save it with `export_workflow.py <definition_id> --draft`, then pass `--discard-draft`. A re-imported definition is disabled until you release it again. Use `skills/execution/scripts/monitor_execution.py` and `get_execution_results.py` to inspect a running execution. Neither stops one: cancel it in the Falcon console.
 
 ### Common Scenarios
 
@@ -151,15 +152,15 @@ Quality matters more than speed. Specifically:
 
 - **Validate everything.** Run `validate.py` after authoring and rely on the import pre-flight; do not push unvalidated YAML to the API.
 - **No placeholders.** Every action `id` must be a real value, from the Common Action IDs table or `action_search.py`. A `PLACEHOLDER_*` string in output YAML means a step was skipped — go back and resolve it.
-- **Test before declaring done.** A returned `definition_id` means imported, not working. Release it, trigger it with real parameters, and confirm the execution reached a terminal success state (`Succeeded` or `Completed`) with `monitor_execution.py` before calling the task complete.
+- **Test before declaring done.** A returned `definition_id` means imported, not working. Release it, trigger it with real parameters, and confirm the execution reached `Completed` with `monitor_execution.py` before calling the task complete.
 - **Read each skill's Common Pitfalls section** before working in that phase.
 
 ## Security Considerations
 
 - **Never log credentials.** Credentials load from environment variables or the TOML profile (see Prerequisites) — never hardcode them, echo them, or commit them. The setup script reads the secret with masked input and writes a `600`-permission file.
 - **The console-credential boundary.** A workflow can be authored outside the console, but any `config_id` / `definition_id` / `config_name` it references must already exist in the target CID (created in the Falcon console). Discover existing config IDs; do not invent them. Document the dependency when the config does not yet exist.
-- **Input validation.** Workflows that trigger response actions (contain host, disable account) act on real assets. Validate trigger parameters and guard against empty/missing required params, which are a top cause of failed or misdirected executions.
-- **`version_constraint` discipline.** Give every new action a `version_constraint` (required on class-based actions): the tilde range for the major component of its `semantic_version` (`~1` for `1.x.y`, `~0` for `0.x.y` or when no version is declared, `~2` for `2.x.y`). Confirm with `action_search.py --details` rather than assuming `~1` — many actions sit at major version 0. Pinning shortens an action's output paths (see `skills/authoring/references/yaml-schema.md`), which is why some bundled console exports leave it off.
+- **Input validation.** Workflows that trigger response actions (contain host, disable account) act on real assets. Validate trigger parameters and guard against empty or wrong values: a missing required parameter is rejected at execute, but an empty or wrong one runs and can fail or act on the wrong asset.
+- **`version_constraint` discipline.** Give every new action a `version_constraint` (required on class-based actions): the tilde range for the major component of its `semantic_version` (`~1` for `1.x.y`, `~0` for `0.x.y` or when no version is declared, `~2` for `2.x.y`). Confirm with `action_search.py --details` rather than assuming `~1` — many actions sit at major version 0, including the roughly 2,500 vendor HTTP templates. A wrong pin passes import and fails release. Pinning shortens some actions' output paths (see `skills/authoring/references/best-practices.md`), which is why some bundled console exports leave it off.
 
 ## Cross-Plugin Boundary
 

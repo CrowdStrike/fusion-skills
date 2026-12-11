@@ -22,10 +22,13 @@ response, authored as workflow YAML and deployed directly to a CID.
 
 1. **Pick the HTTP Action type:**
    - **Cloud HTTP Request** — external internet APIs (VirusTotal, Slack, PagerDuty).
-   - **CrowdStrike HTTP Request** — Falcon platform APIs (auto-authenticated via tenant context).
+   - **CrowdStrike HTTP Request** — Falcon platform APIs. It needs an OAuth credential configured
+     on the action in the console (an API client's ID and secret, with the scopes the endpoint
+     needs). Unlike a Cloud HTTP Request, it has no credential-less option. See
+     `skills/authoring/examples/tutorials/crowdstrike-http-request-falcon-api.yaml`.
    - **On-Premises HTTP Request** — internal APIs behind a firewall, reached via a static host group.
-2. **Author credential-less by default.** For a fresh integration you won't have a credential
-   `definition_id` yet — omit it and leave authentication unset. The action imports with
+2. **Author a Cloud HTTP Request credential-less by default.** For a fresh integration you won't
+   have a credential `definition_id` yet — omit it and leave authentication unset. The action imports with
    Authentication = "None"; the user attaches the API key in the console after deploy. Never invent
    a `definition_id` (a placeholder is a broken reference; `validate.py` flags it). Only set it to a
    real 32-char hex id when the user supplies one.
@@ -56,7 +59,7 @@ response, authored as workflow YAML and deployed directly to a CID.
 | Action | Type | Purpose |
 |--------|------|---------|
 | Cloud HTTP Request | `Inline.HTTPRequest` | Calls an external REST API. `version_constraint: ~1` |
-| CrowdStrike HTTP Request | `Inline.HTTPRequest` | Calls a Falcon platform API with tenant auth |
+| CrowdStrike HTTP Request | `Inline.HTTPRequest` | Calls a Falcon platform API with an OAuth credential configured on the action |
 | On-Premises HTTP Request | `Inline.HTTPRequest` | Calls an internal API via a static host group |
 | Condition | CEL gateway | Branches on `response_status_code` |
 

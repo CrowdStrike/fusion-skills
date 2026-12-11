@@ -108,9 +108,11 @@ code-driven querying belongs in a function.
 > do NOT use an Event Query. It runs against NG-SIEM/LogScale repos, whose alert/detection contents
 > depend on the customer's ingestion connectors, so it can silently return nothing. Hit the Falcon
 > platform API instead. **Default:** a **CrowdStrike HTTP Request** to the API
-> (`/alerts/queries/alerts/v2`) — tenant-auth, no app, the right tool for most API integrations.
+> (`/alerts/queries/alerts/v2`), with an OAuth credential configured on the action in the console
+(an API client with the **Alerts** scope). No app is needed, and it's the right tool for most API
+integrations.
 > **Mention** the alternative when the workflow must be shared: a **Foundry app + FalconPy
-> `Alerts`/`Detects` function** (route to **foundry-skills**) — distributable/certifiable, prompts
+> `Alerts` function** (route to **foundry-skills**) — distributable/certifiable, prompts
 > for creds on install. This does NOT apply to *enriching a detection
 > you already hold* — when the workflow was triggered on a **first-party or third-party** detection
 > and has its ID, an Event Query like `Ngsiem.alert.id = ?detectID` to pull more fields is the right

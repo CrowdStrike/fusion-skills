@@ -42,13 +42,23 @@ products, each with its own approval-then-contain branch.
    "Request human input - Send Slack message" action (id `1ecc2f19f3deb1c607c07a2d755eb538`) that is
    not used in this workflow; discover and confirm it in your CID with
    `action_search.py --search "request human input"` before swapping it in.
-   **Entra ID auth:** the recipient responds through an authenticated prompt, so
-   Request Human Input requires the responder to authenticate with Entra ID —
-   including a business user who is not a Falcon administrator. Confirm the
-   approvers can sign in with Entra ID before relying on this gate.
+   **Who can respond:** the docs require single sign-on only for **Request human input - Form**
+   (`057c22cc16796bdcefe2e5fcbaeddd68`, used with Collect human response), and that SSO can be
+   Microsoft Entra ID or a generic OIDC provider such as Okta or Ping
+   ([Actions](https://docs.crowdstrike.com/access?ft:originId=p7d19355)). They don't state an SSO
+   requirement for the Send email variant this pattern uses. Test the approval email with a real
+   approver before relying on the gate.
+   **Set the approver address.** The example sends every approval request to
+   `${WorkflowCustomVariable.approver_email}`. It declares that variable in `CreateVariable` but
+   never assigns it (`UpdateVariable` sets only `enable_preventive_actions`). Ask the user for the
+   approver's address, then set it in `UpdateVariable` or read it from a trigger parameter.
+   Without a value, the approval email has no recipient.
 5. **Condition on the response.** An FQL condition
    `RequestHumanInputSendEmail.RequestHumanInput.SendEmail.result.user_response:'Approve'` creates
-   the true branch. A companion condition matches `Decline` or `Timed out` and routes to a comment
+   the true branch. That long path is the unpinned form the example uses. Pinning the action (see
+   Key Actions) shortens its output paths, so confirm the pinned path with a release in a test CID and
+   `action_search.py --details` before you change the pin. `validate.py` doesn't know this action's
+   pinned path. A companion condition matches `Decline` or `Timed out` and routes to a comment
    explaining no approval was obtained.
 6. **Contain only on approval.** The approve branch calls "Contain device"
    (`bec9fbeb4999d207937854fd56088107`) with the branch's device/sensor ID and a note recording who
@@ -58,23 +68,29 @@ products, each with its own approval-then-contain branch.
    (`7b77cb5d5ff2651cc51c7c4c610d54d1`) records the approval/decline result on the detection either
    way, for the audit trail.
 8. **Validate, then deploy.** Run `validate.py`, then import and release to the CID. The playbook
-   ships in dry-run mode (`enable_preventive_actions` variable defaults to false); it only contains
+   ships in dry-run mode (`enable_preventive_actions` variable defaults to false). It only contains
    when that variable is set to true, so test before enabling preventive mode.
 
 ## Key Actions
 
 Every id below is taken directly from the source YAML. Where the source file does **not** set a
-`version_constraint` on an action, the example omits it but the correct explicit value has been
-confirmed against the live action catalog (the constraint is `~<major>` of the action's
-`semantic_version`, defaulting to `~0` when none). Author with these explicit values; a vetted
-value still wins if an import ever rejects a derived one.
+`version_constraint` on an action, the example omits it, and the value below comes from the live
+action catalog (the constraint is `~<major>` of the action's `semantic_version`, `~0` when it
+declares none).
+
+**Pinning an action shortens its output paths.** When you add one of these pins to an action the
+example leaves unpinned, rewrite that action's `${data['...']}` references in the same edit. For
+Device Query, `${data['DeviceQuery.Device.query.devices']}` becomes `${data['DeviceQuery.devices']}`.
+`validate.py` flags the long form on a pinned action. Request human input - Send email's catalog
+namespace is `user_input.email`, but its pinned short path wasn't confirmed live, so keep the
+example's unpinned form unless you check the pinned one with a release.
 
 | Action | `id` | version_constraint |
 |--------|------|--------------------|
 | Request human input - Send email | `d6731c10b24834e2e0f4bd9d390a29c8` | `~1` (example omits it; `~1` per the action catalog via `action_search.py --details`) |
-| Contain device | `bec9fbeb4999d207937854fd56088107` | `~0` (example omits it; `~0` per the action catalog via `action_search.py --details`, no semantic_version) |
+| Contain device | `bec9fbeb4999d207937854fd56088107` | `~0` (example omits it; the catalog reports `semantic_version` 0.0.16) |
 | Device Query | `68ffa99af40c84b36462daa076f535d0` | `~1` (example omits it; `~1` per the action catalog via `action_search.py --details`) |
-| Add comment to detection | `7b77cb5d5ff2651cc51c7c4c610d54d1` | `~0` |
+| Add comment to detection | `7b77cb5d5ff2651cc51c7c4c610d54d1` | `~1` (the catalog reports `semantic_version` 1.0.2; the Content Library export pins `~0`, and it has no outputs, so either releases) |
 | Create variable | `702d15788dbbffdf0b68d8e2f3599aa4` | `~1` (class `CreateVariable`) |
 | Update variable | `6c6eab39063fa3b72d98c82af60deb8a` | `~1` (class `UpdateVariable`) |
 | Write to log repo | `04c59ceb6dff9e6cd89e5f5cf13121ab` | `~1` (example omits it; `~1` per the action catalog via `action_search.py --details`) |
@@ -87,4 +103,4 @@ and a separate Decline/Timed out condition feeds the "no approval obtained" comm
 
 Keep the approval gate in the workflow. If the request needs a custom approval UI, a durable
 approval record in a collection, or serverless logic to decide who to route the approval to, that
-is a Foundry app concern — route to foundry-skills.
+is a Foundry app concern, so route to foundry-skills.

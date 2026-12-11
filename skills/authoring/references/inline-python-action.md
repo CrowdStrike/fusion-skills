@@ -39,7 +39,8 @@ run_script:
 - **`version_constraint: ~1`.**
 - **Limits:** 60s execution, 256 MB memory, 50,000-char script, input+output
   ≤ 1024 KB, pre-installed packages only.
-- **Regions:** US-1, US-2, EU-1 only (not US-GOV).
+- **Regions:** US-1, US-2, US-3, and EU-1. Not supported in US-GOV-1 or US-GOV-2
+  ([docs](https://docs.crowdstrike.com/access?ft:originId=p7d19355)).
 
 **Good fit — CEL++.** Reach for `Inline.Python` when you need transformation
 logic CEL can't express: fetching and parsing an external feed, string

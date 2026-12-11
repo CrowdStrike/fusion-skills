@@ -10,6 +10,7 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 import auth
+from conftest import CONNECT_TIMEOUT, READ_TIMEOUT
 
 
 class TestGetCredentials:
@@ -116,6 +117,41 @@ class TestGetCredentials:
             auth.get_credentials()
 
 
+class TestTimedOut:
+    """Recognize a FalconPy timeout response, and nothing else."""
+
+    @pytest.mark.parametrize("resp", [READ_TIMEOUT, CONNECT_TIMEOUT], ids=["read", "connect"])
+    def test_recognizes_both_requests_timeout_messages(self, resp):
+        assert auth.timed_out(resp) is True
+
+    @pytest.mark.parametrize("resp", [
+        {"status_code": 500, "body": {"errors": [{"message": "Internal Server Error: trace-id='x'"}]}},
+        {"status_code": 404, "body": {"errors": [{"code": 404, "message": "definition not found"}]}},
+        {"status_code": 200, "body": {"errors": [], "resources": ["id"]}},
+        {"status_code": 200, "body": {"resources": ["id"]}},
+        {"status_code": 204, "body": b""},
+        {"status_code": 500},
+        None,
+    ], ids=["server-500", "not-found", "empty-errors", "no-errors-key", "non-dict-body",
+            "no-body", "none"])
+    def test_other_responses_are_not_timeouts(self, resp):
+        assert auth.timed_out(resp) is False
+
+    def test_string_error_entry_is_read(self):
+        assert auth.timed_out({"body": {"errors": ["Read timed out."]}}) is True
+
+    def test_raise_if_timed_out_carries_the_request_error(self):
+        with pytest.raises(auth.RequestTimedOut, match="Read timed out"):
+            auth.raise_if_timed_out(READ_TIMEOUT)
+
+    def test_raise_if_timed_out_ignores_an_ordinary_error(self):
+        auth.raise_if_timed_out({"status_code": 500, "body": {"errors": [{"message": "boom"}]}})
+
+    def test_timeout_is_not_a_runtime_error(self):
+        """Scripts catch RuntimeError as an ordinary failure; a timeout must get past them."""
+        assert not issubclass(auth.RequestTimedOut, RuntimeError)
+
+
 class TestGetClient:
     """Test the FalconPy Workflows and NGSIEM client factories."""
 
@@ -129,6 +165,7 @@ class TestGetClient:
             client_id="fake_client_id_1234567890abcdef",
             client_secret="fake_secret_abcdef1234567890",
             base_url="https://api.crowdstrike.com",
+            timeout=(10, 60),
         )
 
     @patch("falconpy.Workflows")
@@ -183,6 +220,7 @@ class TestGetClient:
             client_id="fake_client_id_1234567890abcdef",
             client_secret="fake_secret_abcdef1234567890",
             base_url="https://api.crowdstrike.com",
+            timeout=(10, 60),
         )
 
     @patch("falconpy.NGSIEM")
@@ -518,8 +556,8 @@ class TestFalconPyVersionGuard:
         return mod
 
     def test_version_parses_from_version_fn(self):
-        fake = self._fake_falconpy("1.6.3")
-        assert auth._falconpy_version(fake) == (1, 6, 3)
+        fake = self._fake_falconpy("1.6.5")
+        assert auth._falconpy_version(fake) == (1, 6, 5)
 
     def test_version_falls_back_to_dunder(self):
         mod = types.ModuleType("falconpy")
@@ -533,19 +571,19 @@ class TestFalconPyVersionGuard:
         assert auth._falconpy_version(mod) == (0, 0, 0)
 
     def test_below_floor_raises_with_clear_message(self, fake_credentials, monkeypatch):
-        fake = self._fake_falconpy("1.6.1")
+        fake = self._fake_falconpy("1.6.4")
         monkeypatch.setitem(sys.modules, "falconpy", fake)
         with pytest.raises(RuntimeError) as excinfo:
             auth.get_client()
         msg = str(excinfo.value)
-        assert "1.6.3" in msg          # the required floor
-        assert "1.6.1" in msg          # the version found
+        assert "1.6.5" in msg          # the required floor
+        assert "1.6.4" in msg          # the version found
         assert "pip install -U crowdstrike-falconpy" in msg
         # A too-old SDK must not construct a client.
         assert fake.Workflows.call_count == 0
 
     def test_adequate_version_passes(self, fake_credentials, monkeypatch):
-        fake = self._fake_falconpy("1.6.3")
+        fake = self._fake_falconpy("1.6.5")
         monkeypatch.setitem(sys.modules, "falconpy", fake)
         client = auth.get_client()
         assert client is fake.Workflows.return_value
@@ -557,14 +595,14 @@ class TestFalconPyVersionGuard:
         assert auth.get_client() is fake.Workflows.return_value
 
     def test_ngsiem_below_floor_raises(self, fake_credentials, monkeypatch):
-        fake = self._fake_falconpy("1.6.1")
+        fake = self._fake_falconpy("1.6.4")
         monkeypatch.setitem(sys.modules, "falconpy", fake)
         with pytest.raises(RuntimeError):
             auth.get_ngsiem_client()
         assert fake.NGSIEM.call_count == 0
 
     def test_ngsiem_adequate_version_passes(self, fake_credentials, monkeypatch):
-        fake = self._fake_falconpy("1.6.3")
+        fake = self._fake_falconpy("1.6.5")
         monkeypatch.setitem(sys.modules, "falconpy", fake)
         assert auth.get_ngsiem_client() is fake.NGSIEM.return_value
 

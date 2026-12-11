@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import import_workflows
+from conftest import READ_TIMEOUT
 
 
 class TestExpandInputs:
@@ -173,16 +174,42 @@ class TestImportFile:
         assert wf_id is None
 
 
+class TestIsEnabledNow:
+    """--replace re-reads enabled just before each delete."""
+
+    @pytest.mark.parametrize("resp,expected", [
+        ({"status_code": 200, "body": {"resources": [{"id": "x", "enabled": True}], "errors": []}}, True),
+        ({"status_code": 200, "body": {"resources": [{"id": "x", "enabled": False}], "errors": []}}, False),
+        ({"status_code": 200, "body": {"resources": [], "errors": []}}, False),  # already gone
+        ({"status_code": 403, "body": {"resources": [], "errors": [{"message": "denied"}]}}, True),
+    ])
+    def test_reads_current_state_and_fails_closed(self, monkeypatch, resp, expected):
+        mock_client = MagicMock()
+        mock_client.search_definitions.return_value = resp
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        assert import_workflows.is_enabled_now("x") is expected
+        assert mock_client.search_definitions.call_args.kwargs["filter"] == "id:'x'"
+
+    def test_transport_error_counts_as_enabled(self, monkeypatch):
+        def boom():
+            raise ConnectionError("down")
+        monkeypatch.setattr(import_workflows, "get_client", boom)
+        assert import_workflows.is_enabled_now("x") is True
+
+
 class TestImportSingleFile:
     """Test the per-file orchestration helper."""
 
     @pytest.fixture(autouse=True)
     def _export_backup(self, monkeypatch):
-        # --replace exports each definition before deleting it; never hit the API.
+        # --replace exports each definition, checks for a draft, and re-reads
+        # its enabled flag before deleting it; never hit the API.
         monkeypatch.setattr(
             import_workflows, "export_definition",
-            lambda wf_id: f"name: My Workflow\n# backup of {wf_id}\n",
+            lambda wf_id, sanitize=True: f"name: My Workflow\n# backup of {wf_id}\n",
         )
+        monkeypatch.setattr(import_workflows, "export_draft", lambda wf_id: None)
+        monkeypatch.setattr(import_workflows, "is_enabled_now", lambda wf_id: False)
 
     def test_missing_file_with_skip_validate_fails_without_raising(self, tmp_path, monkeypatch):
         # Regression: with --skip-validate, a missing file used to raise
@@ -294,6 +321,88 @@ class TestImportSingleFile:
         assert wf_id == "new_id"
         assert mock_client.delete_definitions.call_args.kwargs["ids"] == ["old_id"]
 
+    def test_replace_refuses_enabled_definition(self, tmp_path, monkeypatch, capsys):
+        """An enabled definition may be someone's production workflow."""
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: My Workflow\n")
+        existing = {"my workflow": [{"id": "old_id", "name": "My Workflow", "enabled": True}]}
+        monkeypatch.setattr(import_workflows, "get_client",
+                            lambda: (_ for _ in ()).throw(AssertionError("must not delete or import")))
+        _, status, wf_id = import_workflows._import_single_file(
+            str(f), existing, skip_validate=True, replace=True
+        )
+        assert status == "REFUSED (ENABLED)" and wf_id is None
+        assert "--force-enabled" in capsys.readouterr().out
+
+    def test_replace_rechecks_enabled_just_before_deleting(self, tmp_path, monkeypatch, capsys):
+        """The duplicate index is a snapshot from before the batch. A definition
+        released since then must not be deleted without --force-enabled."""
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: My Workflow\n")
+        existing = {"my workflow": [{"id": "old_id", "name": "My Workflow", "enabled": False}]}
+        monkeypatch.setattr(import_workflows, "is_enabled_now", lambda wf_id: True)
+        mock_client = MagicMock()
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        _, status, _ = import_workflows._import_single_file(
+            str(f), existing, skip_validate=True, replace=True
+        )
+        assert status == "REFUSED (ENABLED)"
+        mock_client.delete_definitions.assert_not_called()
+        mock_client.import_definition.assert_not_called()
+        assert "--force-enabled" in capsys.readouterr().out
+
+    def test_replace_refuses_definition_with_a_differing_draft(self, tmp_path, monkeypatch, capsys):
+        """The backup is the published version, so deleting would lose the draft."""
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: My Workflow\n")
+        existing = {"my workflow": [{"id": "old_id", "name": "My Workflow"}]}
+        monkeypatch.setattr(import_workflows, "export_draft", lambda wf_id: "name: My Workflow\n# draft\n")
+        mock_client = MagicMock()
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        _, status, _ = import_workflows._import_single_file(
+            str(f), existing, skip_validate=True, replace=True
+        )
+        assert status == "REFUSED (DRAFT)"
+        mock_client.delete_definitions.assert_not_called()
+        out = capsys.readouterr().out
+        assert "--draft" in out and "--discard-draft" in out
+
+    @pytest.mark.parametrize("draft,discard", [
+        ("name: My Workflow\n# backup of old_id\n", False),  # draft matches published
+        ("name: My Workflow\n# draft\n", True),               # differs, discard allowed
+    ])
+    def test_replace_proceeds_when_draft_is_safe_to_lose(self, tmp_path, monkeypatch, draft, discard):
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: My Workflow\n")
+        existing = {"my workflow": [{"id": "old_id", "name": "My Workflow"}]}
+        monkeypatch.setattr(import_workflows, "export_draft", lambda wf_id: draft)
+        mock_client = MagicMock()
+        mock_client.delete_definitions.return_value = {"body": {"resources": ["old_id"], "errors": []}}
+        mock_client.import_definition.return_value = {"body": {"resources": [{"id": "new_id"}], "errors": []}}
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        _, status, wf_id = import_workflows._import_single_file(
+            str(f), existing, skip_validate=True, replace=True, discard_draft=discard
+        )
+        assert status == "IMPORTED" and wf_id == "new_id"
+
+    def test_replace_force_enabled_replaces_with_raw_backup(self, tmp_path, monkeypatch):
+        """--force-enabled replaces it, and the backup keeps recipients and config IDs."""
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: My Workflow\n")
+        existing = {"my workflow": [{"id": "old_id", "name": "My Workflow", "enabled": True}]}
+        sanitize_args = []
+        monkeypatch.setattr(import_workflows, "export_definition",
+                            lambda wf_id, sanitize=True: sanitize_args.append(sanitize) or "name: x\n")
+        mock_client = MagicMock()
+        mock_client.delete_definitions.return_value = {"body": {"resources": ["old_id"], "errors": []}}
+        mock_client.import_definition.return_value = {"body": {"resources": [{"id": "new_id"}], "errors": []}}
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        _, status, wf_id = import_workflows._import_single_file(
+            str(f), existing, skip_validate=True, replace=True, force_enabled=True
+        )
+        assert status == "IMPORTED" and wf_id == "new_id"
+        assert sanitize_args == [False]
+
     def test_replace_restores_old_definition_when_import_fails(self, tmp_path, monkeypatch, capsys):
         """If the import fails after the delete, re-import the exported backup so
         the previous version can be recovered."""
@@ -346,7 +455,7 @@ class TestImportSingleFile:
         f.write_text("name: My Workflow\n")
         existing = {"my workflow": [{"id": "old_id", "name": "My Workflow"}]}
 
-        def failing_export(_wf_id):
+        def failing_export(_wf_id, sanitize=True):
             raise RuntimeError("Export failed (status 403)")
 
         monkeypatch.setattr(import_workflows, "export_definition", failing_export)
@@ -410,7 +519,7 @@ class TestImportSingleFile:
         next_file.write_text("name: My Workflow\n")
         exported = []
         monkeypatch.setattr(import_workflows, "export_definition",
-                            lambda wf_id: exported.append(wf_id) or "name: My Workflow\n")
+                            lambda wf_id, sanitize=True: exported.append(wf_id) or "name: My Workflow\n")
         mock_client.delete_definitions.side_effect = None
         mock_client.delete_definitions.return_value = {"body": {"resources": [], "errors": []}}
         import_workflows._import_single_file(str(next_file), existing, skip_validate=True, replace=True)
@@ -562,6 +671,112 @@ class TestImportSingleFile:
         assert mock_client.import_definition.call_count == 1
 
 
+class TestImportTimeouts:
+    """A timed-out import or delete may have taken effect, so nothing acts on a guess."""
+
+    @pytest.fixture(autouse=True)
+    def _export_backup(self, monkeypatch):
+        monkeypatch.setattr(
+            import_workflows, "export_definition",
+            lambda wf_id, sanitize=True: f"name: My Workflow\n# backup of {wf_id}\n",
+        )
+        monkeypatch.setattr(import_workflows, "export_draft", lambda wf_id: None)
+        monkeypatch.setattr(import_workflows, "is_enabled_now", lambda wf_id: False)
+
+    @staticmethod
+    def _wf(tmp_path):
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: My Workflow\n")
+        return str(f)
+
+    def test_import_file_raises_on_timeout(self, monkeypatch):
+        mock_client = MagicMock()
+        mock_client.import_definition.return_value = READ_TIMEOUT
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        with pytest.raises(import_workflows.RequestTimedOut):
+            import_workflows.import_file("wf.yaml")
+
+    def test_import_timeout_is_unknown_and_says_to_check(self, tmp_path, monkeypatch, capsys):
+        mock_client = MagicMock()
+        mock_client.import_definition.return_value = READ_TIMEOUT
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        _, status, wf_id = import_workflows._import_single_file(
+            self._wf(tmp_path), {}, skip_validate=True)
+        assert (status, wf_id) == ("IMPORT UNKNOWN", None)
+        out = capsys.readouterr().out
+        assert "may or may not have been created" in out
+        assert 'query_workflows.py --check-name "My Workflow"' in out
+        # Not the 500 "server-side error, report the trace_id" advice.
+        assert "server-side error" not in out
+
+    def test_replace_import_timeout_does_not_restore_and_keeps_backup(self, tmp_path, monkeypatch,
+                                                                       capsys):
+        """Restoring after an import that may have landed could leave two copies."""
+        existing = {"my workflow": [{"id": "old_id", "name": "My Workflow"}]}
+        mock_client = MagicMock()
+        mock_client.delete_definitions.return_value = {"body": {"resources": ["old_id"], "errors": []}}
+        mock_client.import_definition.return_value = READ_TIMEOUT
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        _, status, _ = import_workflows._import_single_file(
+            self._wf(tmp_path), existing, skip_validate=True, replace=True)
+        assert status == "IMPORT UNKNOWN"
+        assert mock_client.import_definition.call_count == 1
+        out = capsys.readouterr().out
+        assert "RESTORED previous version" not in out and "NOT RESTORED: old_id" in out
+        backup_path = out.split("re-import its backup from ", 1)[1].split()[0]
+        with open(backup_path, encoding="utf-8") as fh:
+            assert "backup of old_id" in fh.read()
+
+    def test_replace_delete_timeout_stops_before_importing(self, tmp_path, monkeypatch, capsys):
+        existing = {"my workflow": [{"id": "old_id", "name": "My Workflow"}]}
+        mock_client = MagicMock()
+        mock_client.delete_definitions.return_value = READ_TIMEOUT
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        _, status, wf_id = import_workflows._import_single_file(
+            self._wf(tmp_path), existing, skip_validate=True, replace=True)
+        assert (status, wf_id) == ("REPLACE UNKNOWN", None)
+        mock_client.import_definition.assert_not_called()
+        out = capsys.readouterr().out
+        assert "may or may not still exist" in out
+        backup_path = out.split("Its export is saved at ", 1)[1].split()[0]
+        with open(backup_path, encoding="utf-8") as fh:
+            assert "backup of old_id" in fh.read()
+
+    def test_restore_timeout_keeps_backup_and_says_unknown(self, tmp_path, monkeypatch, capsys):
+        existing = {"my workflow": [{"id": "old_id", "name": "My Workflow"}]}
+        mock_client = MagicMock()
+        mock_client.delete_definitions.return_value = {"body": {"resources": ["old_id"], "errors": []}}
+        mock_client.import_definition.side_effect = [
+            {"status_code": 400, "body": {"resources": [], "errors": [{"message": "bad trigger"}]}},
+            READ_TIMEOUT,
+        ]
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        _, status, _ = import_workflows._import_single_file(
+            self._wf(tmp_path), existing, skip_validate=True, replace=True)
+        assert status == "IMPORT FAILED"
+        out = capsys.readouterr().out
+        assert "RESTORE UNKNOWN" in out
+        backup_path = out.split("re-importing the backup at ", 1)[1].split()[0]
+        with open(backup_path, encoding="utf-8") as fh:
+            assert "backup of old_id" in fh.read()
+        # The restore's outcome is unknown, so its ID isn't indexed as present.
+        assert "my workflow" not in existing
+
+    def test_json_reports_unknown_status_with_reason_and_exits_1(self, tmp_path, monkeypatch, capsys):
+        mock_client = MagicMock()
+        mock_client.import_definition.return_value = READ_TIMEOUT
+        monkeypatch.setattr(import_workflows, "get_client", lambda: mock_client)
+        monkeypatch.setattr("sys.argv", ["import_workflows.py", "--json", "--skip-validate",
+                                         "--skip-duplicate-check", self._wf(tmp_path)])
+        with pytest.raises(SystemExit) as exc:
+            import_workflows.main()
+        assert exc.value.code == 1
+        [entry] = json.loads(capsys.readouterr().out)
+        assert entry["status"] == "IMPORT UNKNOWN"
+        assert entry["definition_id"] is None
+        assert "query_workflows.py --check-name" in entry["message"]
+
+
 class TestMain:
     """Test the CLI main flow end-to-end with mocks."""
 
@@ -595,6 +810,23 @@ class TestMain:
         out = capsys.readouterr()
         assert json.loads(out.out) == [{"file": "sample.yaml", "status": "IMPORT FAILED", "definition_id": None}]
         assert "bad trigger" in out.err
+
+    def test_json_refusal_has_its_own_status_and_reason(self, tmp_path, monkeypatch, capsys):
+        """A refused --replace is not a plain duplicate, and --json says why."""
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: Live WF\n")
+        monkeypatch.setattr(import_workflows, "fetch_all_definitions",
+                            lambda: [{"name": "Live WF", "id": "live_1", "enabled": True}])
+        monkeypatch.setattr("sys.argv", ["import_workflows.py", "--replace", "--json",
+                                       "--skip-validate", str(f)])
+        with pytest.raises(SystemExit) as exc:
+            import_workflows.main()
+        assert exc.value.code == 1
+        out = capsys.readouterr()
+        [entry] = json.loads(out.out)
+        assert entry["status"] == "REFUSED (ENABLED)"
+        assert "--force-enabled" in entry["message"]
+        assert "Not replaced (1)" in out.err
 
     def test_no_files_exits_1(self, monkeypatch, capsys):
         monkeypatch.setattr("sys.argv", ["import_workflows.py", "/nope/*.yaml"])
@@ -678,6 +910,15 @@ class TestMain:
         err = capsys.readouterr().err
         assert "network down" in err
         assert "--skip-duplicate-check" in err
+
+    @pytest.mark.parametrize("flag", ["--force-enabled", "--discard-draft"])
+    def test_replace_only_flags_without_replace_are_rejected(self, tmp_path, monkeypatch, flag):
+        f = tmp_path / "wf.yaml"
+        f.write_text("name: X\n")
+        monkeypatch.setattr("sys.argv", ["import_workflows.py", flag, str(f)])
+        with pytest.raises(SystemExit) as exc:
+            import_workflows.main()
+        assert exc.value.code == 2
 
     def test_replace_with_skip_duplicate_check_is_rejected(self, tmp_path, monkeypatch):
         """--replace can't find what to replace without the duplicate check."""

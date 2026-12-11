@@ -6,13 +6,20 @@ distributed state. **Deduplicate** answers "have I already handled this?"
 (pace a workflow against a shared budget). Both are inline actions — no Foundry
 app, no `config_id`, no credential.
 
-> **Availability.** These actions are enabled in all commercial CIDs, available
-> in US-1, US-2, and EU-1 by default (other environments by request). As always,
+> **Availability.** Both families are available in US-1, US-2, and EU-1. The docs
+> offer Deduplicate in other environments by request
+> ([docs](https://docs.crowdstrike.com/access?ft:originId=r4sh1gar)), and say
+> nothing about other environments for Rate Limit
+> ([docs](https://docs.crowdstrike.com/access?ft:originId=mb6r77m4)). As always,
 > resolve the real action IDs and `version_constraint` values from your own tenant
 > with `action_search.py --search "deduplicate"` / `"rate limit"` rather than
-> hardcoding — the IDs in the worked example
+> hardcoding. The IDs in the worked example
 > (`examples/tutorials/intro-deduplicate-third-party-detections.yaml`) were
 > confirmed against a live tenant.
+>
+> **Versions differ within the family.** Deduplicate, View, Delete, View All, and
+> every Rate Limit action are 2.x (`~2`). Set Deduplicate Entry Metadata and Wait
+> for Deduplicate Entry Metadata are 1.x (`~1`).
 
 ## The scope gotcha (read this first)
 

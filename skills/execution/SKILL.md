@@ -25,7 +25,7 @@ metadata:
 >
 > **Required steps:**
 > 1. Confirm the workflow is deployed and released (enabled) before triggering it.
-> 2. Supply every required trigger parameter — empty params are a top cause of failures.
+> 2. Supply every required trigger parameter. A missing one is rejected before the run starts, and an empty or wrong value fails at runtime.
 >
 > **Don't:**
 > - Trigger a workflow that has not been released (enabled) — it will not execute.
@@ -33,9 +33,11 @@ metadata:
 
 This skill runs Fusion workflows that are already deployed and released, watches them to completion, retrieves their output, and helps debug failures. Writing the YAML happens in the **authoring** skill; importing and releasing happens in the **deployment** skill.
 
-An execution moves through states and ends in a **terminal** state. The terminal states are `Succeeded`, `Completed`, `Failed`, `Canceled`, `NonRecoverable`, and `ActionRequired`. (`ActionRequired` is terminal for polling: it waits on human input and will not progress on its own.) Anything else means the execution is still running.
+An execution's top-level `status` in the execution-results API is `In progress` until it ends as `Completed` or `Failed`, or pauses at `Action required` for human input. `Action required` is terminal for polling, since it won't progress on its own. A run canceled from the console or API also reads `Failed` here: its canceled action carries `error_code` 499, "Action execution was canceled by the user." The scripts match statuses ignoring case and spaces, and also accept `Succeeded`, `Canceled`, and `NonRecoverable`, which the execution search filter and the execution log use.
 
-> **`Succeeded` vs `Completed`.** Live testing against the execution-results API found that a normal successful execution reports its top-level `status` as `Completed`, not `Succeeded` — the scripts in this skill treat both as success (see `SUCCESS_STATUSES` in `get_execution_results.py`). Don't assume `Succeeded` is the only success value when reading raw API output yourself.
+> **The execution log uses different words.** The `fusion` execution log records success as `Succeeded` and a canceled run as `Canceled`, where the results API says `Completed` and `Failed`. Match on the source you're reading. See `references/execution-log-queries.md`.
+
+> **Where the results are.** The record has no top-level `output`. Each action is in `activities[]` with its own `status`. A completed action's output is in `activities[].result` (for Python Script, `output_stdout`, `output_stderr`, and `exit_code`). A failed action carries `error_code` and `error_message`. A workflow that declares `output_fields` also returns `output_data`. The scripts print each failed action's error and the `output_data`, and `--json` prints the whole record.
 
 > **Running the scripts.** Run each command from this skill's folder, on one shell line: `cd <dir> && ../../scripts/python.sh scripts/<name>.py` (a sibling skill's script is `../<skill>/scripts/<name>.py`). For `<dir>`, Claude Code uses `"$CLAUDE_PLUGIN_ROOT/skills/execution"`; Codex, Copilot CLI, Cursor, and Antigravity use the folder they loaded this SKILL.md from (e.g. `~/.agents/skills/execution`). The wrapper bootstraps its own Python venv.
 
@@ -50,7 +52,7 @@ An execution moves through states and ends in a **terminal** state. The terminal
   - `FALCON_BASE_URL` (optional; FalconPy discovers US-1, US-2, and EU-1, so set it for any other cloud, such as US-3, US-GOV-1, US-GOV-2, or SA-1; SA-1 needs the full URL)
 
   Run `/crowdstrike-falcon-fusion:setup` to configure credentials interactively (writes the TOML profile).
-- An API client with the **Workflow** API scope
+- An API client with the **Workflow** API scope: **Write** to execute or cancel a run, **Read** for results. The execution-log queries in `references/execution-log-queries.md` also need **NGSIEM** (Write to start a search, Read for its results).
 - The **definition ID** of the workflow to run (from the deployment skill's import output, or `query_workflows.py --search`)
 - Verify auth before running:
   ```bash
@@ -103,20 +105,21 @@ Status updates go to stderr; the final result goes to stdout, so you can pipe th
 ../../scripts/python.sh scripts/get_execution_results.py --execution-id <execution_id> --json
 ```
 
-This is a single fetch — use it after `monitor_execution.py` reports a terminal state, or any time you want the current status and output without polling.
+This is a single fetch. Use it after `monitor_execution.py` reports a terminal state, or any time you want the current status without polling.
 
 ### 5. Debug failures
 
-When an execution ends in `Failed` or `NonRecoverable`:
+When an execution ends in `Failed`:
 
-- Pull the full record with `--json` to see the `output` and any error detail:
+- The scripts print each failed action's name, `error_code`, and `error_message`. For the rest (a Python script's `output_stderr`, an HTTP action's response), pull the full record with `--json` and read `activities[]`:
   ```bash
   ../../scripts/python.sh scripts/get_execution_results.py --execution-id <execution_id> --json
   ```
-- Check the inputs you sent. Missing or empty required parameters are the most common cause.
+- An `error_code` of 499 means someone canceled the run, not a defect.
+- Check the inputs you sent. An empty or wrong value for a parameter the workflow uses is a common cause.
 - Re-run with corrected parameters. For workflows that support resume, the Fusion console can resume a failed execution; these scripts trigger fresh executions.
 - **Analyzing failures across many executions** (success rates, top failing workflows, error-code breakdowns, find-by-value) is a job for CQL over the `fusion` execution-log repo, not the per-execution scripts. See `references/execution-log-queries.md`.
-- **A workflow that looks stuck "in progress"** may be **throttled**, not failed — Fusion paces an action when its execution volume exceeds a limit, queuing and auto-retrying it (up to 6 hours). This is not an error. See `references/throttling.md`.
+- **A workflow that looks stuck "in progress"** may be **throttled**, not failed. Fusion paces an action when its execution volume exceeds a limit and retries it automatically for up to 6 hours. The execution still reads `In progress`; the throttled action's own `activities[].status` says `Throttled`. See `references/throttling.md`.
 
 ## Script Reference
 
@@ -145,7 +148,7 @@ Parameters come from `--params` (a JSON string) or interactive prompts derived f
 ../../scripts/python.sh scripts/monitor_execution.py --execution-id <exec_id> --interval 10 --timeout 600 --json
 ```
 
-Defaults: `--interval 5`, `--timeout 300`. Prints status updates to stderr and the final result to stdout. Exits `0` only on a successful terminal state (`Succeeded` or `Completed`); non-zero on any other terminal state or timeout, so CI can react.
+Defaults: `--interval 5`, `--timeout 300`. Prints status updates to stderr and the final result to stdout. Exits `0` only on a successful terminal state (`Completed`, or `Succeeded`), and non-zero on any other terminal state or a timeout, so CI can react. On a timeout, `--json` prints `{"execution_id": ..., "status": "timeout"}` (so does `trigger_workflow.py --wait --json`).
 
 ### get_execution_results.py
 
@@ -154,13 +157,13 @@ Defaults: `--interval 5`, `--timeout 300`. Prints status updates to stderr and t
 ../../scripts/python.sh scripts/get_execution_results.py --execution-id <exec_id> --json
 ```
 
-Single fetch. Reads `resources[0]` from the API envelope for the execution's `status` and `output`.
+Single fetch. Reads `resources[0]` from the API envelope and prints the execution's `status`, each failed action's error, and any `output_data`.
 
 ## Common Pitfalls
 
 1. **Triggering an unreleased workflow.** A disabled definition will not execute. Confirm `Status: enabled` (step 1) before triggering, and release it via the deployment skill if needed.
 
-2. **Missing required parameters.** When triggered via API (not the console UI), parameters are not prompted by the platform. Pass every required field in `--params`. Empty params are the most common failure cause.
+2. **Missing or empty parameters.** When triggered via API (not the console UI), the platform doesn't prompt for parameters. A missing required one is rejected at execute (`failed JSON schema validation: ... missing property`) and no execution is created. An empty string or a wrong value passes that check and fails later, inside the action that uses it, so pass real values in `--params`.
 
 3. **Assuming success without checking status.** A returned execution ID means the run started, not that it succeeded. Always confirm the terminal status with `monitor_execution.py` or `get_execution_results.py`.
 
@@ -168,9 +171,11 @@ Single fetch. Reads `resources[0]` from the API envelope for the execution's `st
 
 5. **Malformed `--params` JSON.** The value must be valid JSON (double-quoted keys/strings). `{'k':'v'}` is not valid JSON and will raise a parse error before the workflow is triggered.
 
-6. **Treating `ActionRequired` as still-running.** `ActionRequired` is terminal for polling — the workflow is paused for human input and will not advance on its own. Resolve the input request in the Fusion console; it will not clear from these scripts.
+6. **Treating `Action required` as still-running.** `Action required` is terminal for polling: the workflow is paused for human input and will not advance on its own. Resolve the input request (the approval email or the console); it will not clear from these scripts.
+
+7. **Reading a canceled run as a defect.** A canceled run reports `Failed` from the results API. Check the activities for `error_code` 499 before debugging the YAML.
 
 ## Handoff
 
 - **Came from deployment?** You have a definition ID and a released workflow — start at step 2 (trigger).
-- **Execution failed?** If the YAML logic is wrong, return to the **authoring** skill to fix it, then re-import and re-release via **deployment** before triggering again.
+- **Execution failed?** If the YAML logic is wrong, return to the **authoring** skill to fix it, then re-import and re-release via **deployment** before triggering again. The definition you released is enabled, so re-import it with `import_workflows.py --replace --force-enabled`: it is the ID your own import returned, so no need to ask. Ask the user first only for an enabled definition you didn't import yourself.

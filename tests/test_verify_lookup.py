@@ -174,6 +174,23 @@ class TestVerifyLookup:
         assert calls["deleted"] is False
 
 
+    def test_cleanup_timeout_warns_and_keeps_the_verify_result(self, tmp_path, monkeypatch,
+                                                                fake_credentials, capsys):
+        f = tmp_path / "l.csv"
+        f.write_text("ip\n1.2.3.4\n")
+        monkeypatch.setattr(verify_lookup, "create_lookup", lambda *a, **k: (True, "ok"))
+
+        def slow_delete(name, **_k):
+            raise verify_lookup.RequestTimedOut("Read timed out.")
+        monkeypatch.setattr(verify_lookup, "delete_lookup", slow_delete)
+        monkeypatch.setattr(verify_lookup, "get_ngsiem_client",
+                            lambda: _FakeClient(events=[{"ip": "1.2.3.4"}]))
+        ok, msg = verify_lookup.verify_lookup(str(f), filename="l.csv", column="ip")
+        assert ok is True and "Verified" in msg
+        err = capsys.readouterr().err
+        assert "timed out" in err and "may" in err and "still exist" in err
+
+
 class TestMain:
     """CLI entry point."""
 

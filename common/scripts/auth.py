@@ -100,11 +100,13 @@ DEFAULT_BASE_URL = "https://api.crowdstrike.com"
 
 # Minimum supported FalconPy version. delete_definitions /
 # WorkflowDefinitionsDelete (used by workflow cleanup) only exists in FalconPy
-# >= 1.6.3. On a stale install the scripts otherwise fail late with a cryptic
-# AttributeError; the version guard below turns that into an early, clear error.
+# >= 1.6.3, and export_definition only accepts `version` (which --replace uses
+# to find an unpublished draft) from 1.6.5. Older releases drop an unknown
+# keyword silently, so the draft check would always pass there. The version
+# guard below turns a stale install into an early, clear error.
 # The dependency itself stays unpinned per CrowdStrike guidance — this is a
 # runtime floor, not a requirements pin.
-MIN_FALCONPY = (1, 6, 3)
+MIN_FALCONPY = (1, 6, 5)
 
 # TOML credentials file written by the setup skill.
 TOML_CREDENTIALS_PATH = os.path.expanduser(
@@ -357,7 +359,7 @@ def _resolve_credentials():
 def _falconpy_version(falconpy):
     """Return the installed FalconPy version as a (major, minor, patch) tuple.
 
-    Reads `falconpy.version()` (a string like "1.6.3"), falling back to the
+    Reads `falconpy.version()` (a string like "1.6.5"), falling back to the
     `__version__` attribute. Parses defensively: only the leading numeric
     dotted components are used, and anything unparseable yields (0, 0, 0) so the
     guard fails closed (treats an unknown version as too old).
@@ -397,6 +399,43 @@ def _check_falconpy_version(falconpy):
 # requesting one never forces construction of the other. Both are built from
 # the same credentials.
 
+# FalconPy sets no timeout by default, so a stalled request would hang a script
+# forever: 10 s to connect, 60 s to read each response.
+REQUEST_TIMEOUT = (10, 60)
+
+
+class RequestTimedOut(Exception):
+    """A request that changes something timed out, so it may or may not have taken effect.
+
+    Subclasses Exception, not RuntimeError, so the scripts' existing
+    ``except RuntimeError`` handlers don't turn it into an ordinary failure.
+    """
+
+
+def timed_out(resp):
+    """True when a FalconPy response is a client-side timeout.
+
+    FalconPy doesn't raise on a timeout. It returns status 500 with the requests
+    error as the message: "Connection to <host> timed out" or "Read timed out"
+    (observed with FalconPy 1.6.7).
+    """
+    body = (resp or {}).get("body") if isinstance(resp, dict) else None
+    errors = body.get("errors") if isinstance(body, dict) else None
+    return any(
+        "timed out" in str(e.get("message", "") if isinstance(e, dict) else e).lower()
+        for e in errors or []
+    )
+
+
+def raise_if_timed_out(resp):
+    """Raise RequestTimedOut, carrying the request error, if resp is a timeout."""
+    if timed_out(resp):
+        errors = resp["body"]["errors"]
+        raise RequestTimedOut("; ".join(
+            e.get("message", str(e)) if isinstance(e, dict) else str(e) for e in errors
+        ))
+
+
 # Module-level client singletons. pylint flags these as constants (UPPER_CASE),
 # but they are deliberately mutable caches reset by reset_client().
 _workflows_client = None  # pylint: disable=invalid-name
@@ -422,6 +461,7 @@ def get_client():
             client_id=client_id,
             client_secret=client_secret,
             base_url=base_url,
+            timeout=REQUEST_TIMEOUT,
         )
     return _workflows_client
 
@@ -444,6 +484,7 @@ def get_ngsiem_client():
             client_id=client_id,
             client_secret=client_secret,
             base_url=base_url,
+            timeout=REQUEST_TIMEOUT,
         )
     return _ngsiem_client
 

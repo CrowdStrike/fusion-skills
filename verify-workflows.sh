@@ -282,6 +282,16 @@ created_by_run() {
 # Return 0 if an execution-results status (any case) means success. The API
 # reports "Completed" for a normal successful run; "Succeeded" is accepted too,
 # matching SUCCESS_STATUSES in get_execution_results.py.
+# The most useful line from a failed trigger_workflow.py --wait run: the failed
+# action's error (printed as "Failed action: ...") ahead of the generic
+# "Execution Failed" status line.
+first_exec_error() {
+  local line
+  line="$(printf '%s\n' "$1" | grep -m1 'Failed action:')"
+  [ -n "$line" ] || line="$(printf '%s\n' "$1" | grep -m1 -iE 'FAILED|error|Timeout')"
+  printf '%s' "$line" | sed 's/^[[:space:]]*//'
+}
+
 is_success_status() {
   case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
     completed|succeeded) return 0 ;;
@@ -428,7 +438,7 @@ for wf_file in "${YAML_FILES[@]}"; do
       say "  execute:   ${GREEN}PASS${RESET} (${ELAPSED}s, exec: ${EXEC_ID:-unknown})"
     else
       E_STATUS="FAIL"
-      FIRST_ERR="$(printf '%s\n' "$EXEC_OUT" | grep -m1 -iE 'FAILED|error|Timeout' | sed 's/^[[:space:]]*//')"
+      FIRST_ERR="$(first_exec_error "$EXEC_OUT")"
       NOTES="${NOTES:+$NOTES; }execute: ${FIRST_ERR:-execution did not complete}"
       say "  execute:   ${RED}FAIL${RESET}"
     fi
@@ -765,7 +775,7 @@ if [ "${#DEFERRED_EXEC[@]}" -gt 0 ]; then
           say "  execute:   ${RED}FAIL${RESET} ($D_NAME — triggered but no results)"
         fi
       else
-        D_NOTE="execute: $(printf '%s\n' "$EXEC_OUT" | grep -m1 -iE 'FAILED|error|Timeout' | sed 's/^[[:space:]]*//')"
+        D_NOTE="execute: $(first_exec_error "$EXEC_OUT")"
         say "  execute:   ${RED}FAIL${RESET} ($D_NAME — trigger did not complete)"
       fi
       WORKFLOWS_JSON="$(printf '%s' "$WORKFLOWS_JSON" | jq \

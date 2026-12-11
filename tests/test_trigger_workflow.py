@@ -7,6 +7,7 @@ import pytest
 
 import trigger_workflow
 import get_execution_results
+from conftest import CONNECT_TIMEOUT, READ_TIMEOUT
 
 
 class TestExecuteWorkflow:
@@ -536,7 +537,7 @@ class TestMain:
         monkeypatch.setattr(
             trigger_workflow,
             "poll_results",
-            lambda *_a, **_k: {"status": "Succeeded", "output": {"done": True}},
+            lambda *_a, **_k: {"status": "Succeeded", "output_data": {"done": True}},
         )
         trigger_workflow.main()
         out = capsys.readouterr().out
@@ -632,6 +633,39 @@ class TestMain:
             trigger_workflow.main()
         assert exc.value.code == 1
 
+    def test_main_json_wait_timeout_prints_timeout_object(self, monkeypatch, capsys):
+        """--json --wait on timeout keeps stdout parseable, as monitor_execution does."""
+        monkeypatch.setattr(
+            "sys.argv",
+            ["trigger_workflow.py", "--id", "def_id", "--params", "{}", "--wait", "--json"],
+        )
+        monkeypatch.setattr(trigger_workflow, "execute_workflow",
+                            lambda *_a, **_k: (True, "exec_123", {}))
+        monkeypatch.setattr(trigger_workflow, "poll_results", lambda *_a, **_k: None)
+        with pytest.raises(SystemExit) as exc:
+            trigger_workflow.main()
+        assert exc.value.code == 1
+        assert json.loads(capsys.readouterr().out) == {"execution_id": "exec_123", "status": "timeout"}
+
+    @pytest.mark.parametrize("execute_result,reason", [
+        ((False, None, "missing required parameter ip"), "missing required parameter ip"),
+        ((True, None, {"resources": []}), "no execution ID"),
+    ])
+    def test_main_json_execute_failure_prints_error_object(self, monkeypatch, capsys,
+                                                         execute_result, reason):
+        """A rejected execute keeps --json stdout parseable and says why."""
+        monkeypatch.setattr(
+            "sys.argv",
+            ["trigger_workflow.py", "--id", "def_id", "--params", "{}", "--wait", "--json"],
+        )
+        monkeypatch.setattr(trigger_workflow, "execute_workflow", lambda *_a, **_k: execute_result)
+        with pytest.raises(SystemExit) as exc:
+            trigger_workflow.main()
+        assert exc.value.code == 1
+        out = json.loads(capsys.readouterr().out)
+        assert out["status"] == "error" and out["definition_id"] == "def_id"
+        assert reason in out["message"]
+
     def test_main_json_output(self, monkeypatch, capsys):
         """--json without --wait prints the raw response body as JSON."""
         monkeypatch.setattr(
@@ -667,3 +701,29 @@ class TestMain:
         monkeypatch.setattr("sys.argv", ["trigger_workflow.py"])
         with pytest.raises(SystemExit):
             trigger_workflow.main()
+
+
+class TestExecuteTimeout:
+    """A timed-out execute request may still have started a run."""
+
+    def test_execute_workflow_raises_on_timeout(self, monkeypatch):
+        mock_client = MagicMock()
+        mock_client.execute.return_value = READ_TIMEOUT
+        monkeypatch.setattr(trigger_workflow, "get_client", lambda: mock_client)
+        with pytest.raises(trigger_workflow.RequestTimedOut, match="Read timed out"):
+            trigger_workflow.execute_workflow("def_id", {})
+
+    def test_main_reports_unknown_and_says_not_to_rerun(self, monkeypatch, capsys):
+        mock_client = MagicMock()
+        mock_client.execute.return_value = CONNECT_TIMEOUT
+        monkeypatch.setattr(trigger_workflow, "get_client", lambda: mock_client)
+        monkeypatch.setattr("sys.argv", ["trigger_workflow.py", "--id", "def_id",
+                                         "--params", "{}", "--json"])
+        with pytest.raises(SystemExit) as exc:
+            trigger_workflow.main()
+        assert exc.value.code == 1
+        out = json.loads(capsys.readouterr().out)
+        assert out["status"] == "unknown"
+        assert "may have started" in out["message"]
+        assert "Don't run it again" in out["message"]
+        assert mock_client.execute.call_count == 1

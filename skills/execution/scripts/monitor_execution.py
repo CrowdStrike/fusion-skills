@@ -2,8 +2,8 @@
 Monitor a CrowdStrike Fusion workflow execution until it completes.
 
 Polls the execution-results API at a fixed interval until the execution reaches
-a terminal state (succeeded, completed, failed, canceled, nonrecoverable,
-actionrequired) or the timeout elapses. Status updates are printed to stderr so
+a terminal state (Completed, Failed, or Action required, plus the other
+values in TERMINAL_STATUSES) or the timeout elapses. Status updates are printed to stderr so
 the final result on stdout stays clean for piping.
 
 Usage:
@@ -34,7 +34,9 @@ _bootstrap.ensure_deps(__file__)  # re-exec via managed venv if deps are missing
 # fetch_results and TERMINAL_STATUSES live alongside this script; they own the
 # auth client and API-response parsing, so this script needs no direct client.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from get_execution_results import fetch_results, TERMINAL_STATUSES, SUCCESS_STATUSES  # pylint: disable=wrong-import-position
+from get_execution_results import (  # pylint: disable=wrong-import-position
+    fetch_results, normalize_status, summarize, TERMINAL_STATUSES, SUCCESS_STATUSES,
+)
 
 # Fix Windows console encoding
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -61,7 +63,7 @@ def monitor(execution_id, interval=5, timeout=300):
         if ok and result:
             status = result.get("status", "")
             print(f"    Status: {status} ({elapsed}s elapsed)", file=sys.stderr)
-            if status.lower() in TERMINAL_STATUSES:
+            if normalize_status(status) in TERMINAL_STATUSES:
                 return result
         else:
             print(f"    Poll error ({elapsed}s): {msg}", file=sys.stderr)
@@ -106,12 +108,11 @@ def main():
         print(json.dumps(result, indent=2))
     else:
         print(f"\n  Execution {status}")
-        output = result.get("output", {})
-        if output:
-            print(f"  Output:\n{json.dumps(output, indent=4)}")
+        for line in summarize(result):
+            print(line)
 
     # Non-zero exit for non-successful terminal states so callers/CI can react.
-    sys.exit(0 if status.lower() in SUCCESS_STATUSES else 1)
+    sys.exit(0 if normalize_status(status) in SUCCESS_STATUSES else 1)
 
 
 if __name__ == "__main__":

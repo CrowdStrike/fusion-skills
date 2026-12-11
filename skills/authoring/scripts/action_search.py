@@ -45,6 +45,10 @@ _CACHE_DIR = os.path.dirname(os.path.realpath(__file__))
 _CACHE_FILE = os.path.join(_CACHE_DIR, ".action_cache.json")
 _CACHE_TTL = 3600  # 1 hour
 
+# The CrowdStrike HTTP Request takes only UseExisting or CreateNew, unlike a
+# vendor HTTP template (validate.py enforces this by the same id).
+CROWDSTRIKE_HTTP_REQUEST_ID = "ad9b77de3da84531b79740e5b4076571"
+
 
 # ── Server-side FQL filtering ──────────────────────────────────────────────
 # The Combined Activities endpoint supports FQL `filter` with these fields:
@@ -108,7 +112,9 @@ def _fql_search(query, vendor_filter=None, limit=200):
     if vendor_filter:
         parts.append(f"vendor:'{_fql_quote(vendor_filter)}'")
     if query:
-        parts.append(f"name:'{_fql_quote(query)}'")
+        # The name filter matches only a lowercase term (live: name:'HTTP'
+        # finds 0, name:'http' finds 18), so lowercase it.
+        parts.append(f"name:'{_fql_quote(query.lower())}'")
     fql = "+".join(parts)
 
     client = get_client()
@@ -356,12 +362,14 @@ def search_actions(query, vendor_filter=None):
 
 def search_by_vendor(vendor):
     """Return all actions for a specific vendor."""
-    # Fast path — server-side FQL
+    # Fast path: server-side FQL. Its vendor match is case-sensitive (live:
+    # vendor:'okta' finds 0, vendor:'Okta' finds 32), so an empty result falls
+    # through to the case-insensitive client-side scan.
     results = _fql_vendor(vendor)
-    if results is not None:
+    if results:
         return results
 
-    # Fallback — client-side scan
+    # Fallback: client-side scan, ignoring case
     return [r for r in _paginate_all(progress=True)
             if r.get("vendor", "").lower() == vendor.lower()]
 
@@ -423,6 +431,33 @@ def format_action_summary(action):
     return "\n".join(lines)
 
 
+def _format_fields(title, fields):
+    """Format the catalog's input_fields/output_fields list for --details.
+
+    Each field is {name, display, type, multiple?, description?, source?}.
+    A strict source lists the only values the field accepts.
+    """
+    if not fields:
+        return []
+    lines = [f"\n  {title} ({len(fields)}):"]
+    for field in fields:
+        ftype = (field.get("type") or "?") + ("[]" if field.get("multiple") else "")
+        display = field.get("display", "")
+        lines.append(f"    {field.get('name', '?')} [{ftype}]"
+                     + (f"  {display}" if display else ""))
+        desc = field.get("description", "")
+        if desc:
+            lines.append(f"      {desc[:120]}")
+        source = field.get("source") or {}
+        options = [o.get("id", o.get("name", "")) for o in source.get("options", []) or []]
+        if options:
+            kind = "one of" if source.get("strict") else "e.g."
+            shown = ", ".join(str(o) for o in options[:12])
+            more = f", ... ({len(options)} total)" if len(options) > 12 else ""
+            lines.append(f"      {kind}: {shown}{more}")
+    return lines
+
+
 def format_action_details(action):
     """Format full action details including input fields."""
     lines = []
@@ -435,30 +470,36 @@ def format_action_details(action):
     ns = action.get("namespace", "")
     use_cases = action.get("use_cases", [])
     has_perm = action.get("has_permission", True)
-    is_plugin = "plugin" in ns or vendor not in ("CrowdStrike", "Unknown", "")
+    # A vendor HTTP template is an Inline.HTTPRequest action, so it takes a
+    # console credential (authentication_option), not a plugin config_id.
+    is_http = action.get("class") == "Inline.HTTPRequest"
+    is_plugin = not is_http and ("plugin" in ns or vendor not in ("CrowdStrike", "Unknown", ""))
 
     lines.append(f"  Vendor      : {vendor}")
     if use_cases:
         lines.append(f"  Use cases   : {', '.join(use_cases)}")
     if ns:
         lines.append(f"  Namespace   : {ns}")
+    legacy_ns = action.get("legacy_namespace", "")
+    if legacy_ns:
+        # Unpinned output paths use this segment, e.g. the Charlotte AI LLM's
+        # <node>.FaaS.nlpassistantapi.llminvocator_handler.completion.
+        lines.append(f"  Output path : <node>.{legacy_ns}.<field>")
     if not has_perm:
         lines.append("  Permission  : NOT AVAILABLE (install app from CrowdStrike Store)")
     if is_plugin:
         lines.append("  Plugin      : Yes \u2014 requires config_id in workflow YAML")
 
-    # Show input fields / properties schema
-    props = action.get("properties", {})
-    if props:
-        lines.append(f"\n  Input fields ({len(props)}):")
-        for pname, pschema in props.items():
-            ptype = pschema.get("type", "?")
-            pdesc = pschema.get("description", "")
-            required = pschema.get("required", False)
-            req_mark = " (required)" if required else ""
-            lines.append(f"    {pname} [{ptype}]{req_mark}")
-            if pdesc:
-                lines.append(f"      {pdesc[:120]}")
+    if is_http and action.get("id") == CROWDSTRIKE_HTTP_REQUEST_ID:
+        lines.append("  HTTP        : Inline.HTTPRequest. Needs authentication_option "
+                     "UseExisting (with the saved credential's config_id and "
+                     "config_name) or CreateNew (see references/http-actions.md)")
+    elif is_http:
+        lines.append("  HTTP        : Inline.HTTPRequest. Set authentication_option "
+                     "(see references/http-actions.md); no plugin config_id")
+
+    lines.extend(_format_fields("Input fields", action.get("input_fields")))
+    lines.extend(_format_fields("Output fields", action.get("output_fields")))
 
     # Every action needs a version_constraint in its workflow YAML, so derive
     # and print one for EVERY action — not just class-based ones. The value

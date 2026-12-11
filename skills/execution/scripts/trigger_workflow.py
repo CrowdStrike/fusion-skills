@@ -30,11 +30,13 @@ sys.path.insert(
 )
 import _bootstrap  # pylint: disable=wrong-import-position
 _bootstrap.ensure_deps(__file__)  # re-exec via managed venv if deps are missing
-from auth import get_client, raise_for_api_error  # pylint: disable=wrong-import-position
+from auth import get_client, raise_for_api_error, raise_if_timed_out, RequestTimedOut  # pylint: disable=wrong-import-position
 
 # fetch_results and TERMINAL_STATUSES live alongside this script.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from get_execution_results import fetch_results, TERMINAL_STATUSES, SUCCESS_STATUSES  # pylint: disable=wrong-import-position
+from get_execution_results import (  # pylint: disable=wrong-import-position
+    fetch_results, normalize_status, summarize, TERMINAL_STATUSES, SUCCESS_STATUSES,
+)
 
 # Fix Windows console encoding
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -176,6 +178,9 @@ def prompt_for_params(schema):
 def execute_workflow(definition_id, params, depth=1):
     """
     Execute a workflow. Returns (success, execution_id, response_body).
+
+    Raises RequestTimedOut when the execute request timed out, since the run
+    may have started anyway.
     """
     try:
         client = get_client()
@@ -184,6 +189,7 @@ def execute_workflow(definition_id, params, depth=1):
             depth=depth,
             body=params,
         )
+        raise_if_timed_out(resp)
         body = resp["body"]
         errors = body.get("errors", [])
         if errors:
@@ -218,7 +224,7 @@ def poll_results(execution_id, timeout=120, interval=5, stream=None):
         ok, msg, result = fetch_results(execution_id)
         if ok and result:
             status = result.get("status", "")
-            if status.lower() in TERMINAL_STATUSES:
+            if normalize_status(status) in TERMINAL_STATUSES:
                 return result
             print(f"    Status: {status} ({int(time.time() - start)}s elapsed)", file=stream)
         else:
@@ -236,10 +242,9 @@ def report_result(result, as_json):
         print(json.dumps(result, indent=2))
     else:
         print(f"\n  Execution {status}")
-        output = result.get("output", {})
-        if output:
-            print(f"  Output:\n{json.dumps(output, indent=4)}")
-    if str(status).lower() not in SUCCESS_STATUSES:
+        for line in summarize(result):
+            print(line)
+    if normalize_status(status) not in SUCCESS_STATUSES:
         sys.exit(1)
 
 
@@ -301,14 +306,25 @@ def main():
     print(f"\n  Executing workflow {args.id}", file=log)
     print(f"  Parameters: {json.dumps(params, indent=2)}", file=log)
 
-    ok, exec_id, resp = execute_workflow(args.id, params)
-
-    if not ok:
-        print(f"\n  Execution FAILED: {resp}", file=log)
+    try:
+        ok, exec_id, resp = execute_workflow(args.id, params)
+    except RequestTimedOut as exc:
+        msg = (f"the execute request timed out ({exc}), so the run may have started. "
+               "Don't run it again: check the workflow's executions in the Falcon "
+               "console first.")
+        print(f"\n  Execution UNKNOWN: {msg}", file=log)
+        if args.json:
+            print(json.dumps({"definition_id": args.id, "status": "unknown",
+                              "message": msg}, indent=2))
         sys.exit(1)
-    if not exec_id:
-        print("\n  Execution FAILED: the API accepted the request but returned no execution ID.",
-              file=log)
+
+    if not ok or not exec_id:
+        reason = (str(resp) if not ok else
+                  "the API accepted the request but returned no execution ID.")
+        print(f"\n  Execution FAILED: {reason}", file=log)
+        if args.json:
+            print(json.dumps({"definition_id": args.id, "status": "error",
+                              "message": reason}, indent=2))
         sys.exit(1)
 
     print(f"  Execution ID: {exec_id}", file=log)
@@ -324,6 +340,8 @@ def main():
             report_result(result, args.json)
         else:
             print("  No results returned within timeout.", file=log)
+            if args.json:
+                print(json.dumps({"execution_id": exec_id, "status": "timeout"}, indent=2))
             sys.exit(1)
     elif not args.wait:
         print("\n  Execution submitted. Use --wait to poll for results.")

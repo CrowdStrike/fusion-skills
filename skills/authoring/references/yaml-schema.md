@@ -206,16 +206,63 @@ loops:
             - WorkflowCustomVariable.field_name
 ```
 
-**Loop limits**: 100,000 iterations max. 7-day max execution window.
+**Loop limits**: 100,000 iterations max ([Dataflow and Conditional Logic](https://docs.crowdstrike.com/access?ft:originId=h1a95601)).
+The docs also say a sequential loop (For each or While) stops at 50 iterations or
+60 minutes unless you set **Limit iterations**. That default wasn't checked live,
+so set `max_iteration_count` and `max_execution_seconds` on any loop that may run
+longer.
+
+### While loops
+
+A loop with no input array runs while a condition holds. Console exports write
+`for.input: ""` and give `for` either a CEL `cel_condition` or an FQL
+`condition`, with a `condition_display` label and the two bounds. A
+`cel_condition` while loop released in a live probe and stopped when its
+condition turned false. `use-cases/api-pagination.md` pages a REST API with the
+FQL form:
+
+```yaml
+loops:
+    PageLoop:
+        display: While more pages
+        name: While more pages
+        for:
+            input: ""
+            cel_condition: "data['WorkflowCustomVariable.next_token'] != ''"
+            # or the FQL form: condition: WorkflowCustomVariable.next:!null
+            condition_display:
+                - next_token is not empty
+            max_iteration_count: 100
+            max_execution_seconds: 3600
+            sequential: true
+        trigger:
+            next:
+                - FetchPage
+        actions:
+            FetchPage: { ... }
+```
 
 ### Nested loops
 
-Loops can contain sub-loops under their `actions` key using a `loops` sub-key:
+A loop can hold sub-loops in a `loops:` key inside the loop definition, next to
+its `actions:` (not under an action). Every nested loop in the test CID's exports
+uses this shape, and it released and ran in a live probe. Putting `loops:` under
+an action fails import with `referenced node InnerLoop does not exist`.
 
 ```yaml
-actions:
-    SomeAction:
-        ...
+loops:
+    OuterLoop:
+        for:
+            input: device_ids
+            sequential: true
+        trigger:
+            next:
+                - SomeAction
+        actions:
+            SomeAction:
+                ...
+                next:
+                    - InnerLoop
         loops:
             InnerLoop:
                 for:
@@ -380,15 +427,20 @@ in parallel" shape: fan out from the query node by listing each indicator's gate
 condition directly in `next:`, and have each gate's `next:` run its enrichment
 call.
 
-> **Every condition node needs either an `else:` branch or a match expression —
-> never a bare `next:` alone.** A condition with only a `next:` and no
-> `cel_expression` / `expression` imports and passes API validation, then **fails
-> at release** with `exclusive gateway '<name>' ... has no condition set and is
-> not marked as default`. A gated branch needs a `cel_expression` (or the
-> FQL-style `expression`); its no-match fallthrough goes in `else:`. `validate.py`
-> flags a condition that has neither an expression nor an `else:`. Never use a
-> standalone `default: true` pass-through to fan out — that is the synthetic shape
-> that crashes the canvas.
+> **Every condition node needs a match expression.** Give it a `cel_expression`
+> (or the FQL-style `expression`). `else:` is optional and only adds the
+> no-match branch. Two shapes fail, and neither is caught by import or the API
+> dry run:
+>
+> - **Neither an expression nor `else:`** (a bare `next:`): release fails with
+>   `exclusive gateway '<name>' ... has no condition set and is not marked as
+>   default`.
+> - **`else:` with no expression**: the definition imports, and then the workflow
+>   list API fails for everyone in the CID (`encountered a default flow but the
+>   previous condition was not found`) until it's deleted (confirmed live).
+>
+> `validate.py` flags both. Never use a standalone `default: true` pass-through
+> to fan out; that is the synthetic shape that crashes the canvas.
 
 Here is the combined shape in full — fan out to each indicator's gate directly,
 and gate each enrichment on its indicator being present:
@@ -444,17 +496,18 @@ plus a `cs.ip.valid` input gate) and `examples/threat-intel/domain-enrichment-vi
 ### Event trigger and system variables
 Trigger fields and workflow/system fields (CID, execution ID, definition name,
 etc.) live in the `data` namespace like every other field. Inside string
-interpolation, reference them with the `${data['...']}` form — the system-level
-fields are **not** an exception:
-- `${data['Trigger.Category.Investigatable.Product.EPP.Sensor.SensorID']}`
-- `${data['Trigger.Category.Incident.Name']}`
+interpolation, reference them with the `${data['...']}` form. The system-level
+fields are **not** an exception. Which trigger namespace exists depends on the
+trigger's pin (see the namespace table in `trigger-types.md`):
+- `${data['Trigger.Detection.EPP.Sensor.SensorID']}` (EPP trigger pinned `~1`)
+- `${data['Trigger.Category.Investigatable.Product.EPP.Sensor.SensorID']}` (the same field, trigger unpinned)
 - `${data['Trigger.CID']}`
 - `${data['Workflow.Execution.ID']}`
 - `${data['Workflow.Execution.Time']}`
 - `${data['Workflow.Definition.Name']}`
 
-(The bare `${Trigger.X}` form is only for dedicated ID property fields — see the
-interpolation-vs-dedicated-field note in `trigger-types.md`.)
+(Console exports use the bare `${Trigger.X}` form for dedicated ID property fields.
+Both forms released in live probes; see the note in `trigger-types.md`.)
 
 ---
 
@@ -492,9 +545,10 @@ action's `semantic_version` (`~0` when it declares none), so read it from
 version_constraint: ~1   # semantic_version 1.x.y; use ~0 for 0.x.y, ~2 for 2.x.y
 ```
 
-Omitting this on a class-based action causes import validation failures. On a
-non-class action, import and release both succeed without it, but the action's
-output paths keep their older, longer form — see below.
+Omitting this on a class-based action imports and passes the API dry run, then
+fails release. `validate.py` catches it locally. On a non-class action, import
+and release both succeed without it, but the action's output paths keep their
+older, longer form (see below).
 
 ### It also decides the shape of the action's output paths
 
