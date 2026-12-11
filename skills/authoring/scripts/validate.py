@@ -35,7 +35,7 @@ PLACEHOLDER_PATTERN = re.compile(r"PLACEHOLDER_[A-Z_]+")
 # length or hex-only alphabet — real catalog ids vary by action type. Live
 # examples from the platform:
 #   ad9b77de3da84531b79740e5b4076571                             (32 hex, plain)
-#   089012345678abcdef9012a3b4c5d6e7f8                           (34 hex, RTR)
+#   9012345678abcdef9012a3b4c5d6e7f89                            (33 hex, a "CrowdStrike Test" catalog fixture)
 #   01gvk6e58p1815t6gz84000001_18df367939034f1bb97e336c5cd14de4  (26-char ULID _ 32 hex, custom IOC / API integration)
 #   96915a3748b64a079458e21f1fdf4b8c_<longer second segment>     (event query, unequal halves)
 # The lowercase-only alphabet still rejects UPPER_SNAKE placeholders
@@ -334,6 +334,31 @@ def _collect_node_labels(data):
     return labels
 
 
+# A real class is PascalCase, e.g. Inline.HTTPRequest or CreateVariable. A
+# lowercase dotted value such as rtr.list_processes is the action's namespace,
+# and setting it as the class fails release (confirmed live on Retrieve running
+# processes, which releases with no class). Test.* classes belong to the
+# "CrowdStrike Test" catalog fixtures, which fail release however they're set.
+_NAMESPACE_CLASS_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
+
+
+def _validate_action_class(label, action, issues):
+    """Flag a class that is really a namespace, or a test-fixture class."""
+    cls = str(action.get("class") or "")
+    if _NAMESPACE_CLASS_RE.match(cls):
+        issues.append(
+            f"ERROR: Action '{label}' has class '{cls}', which is the action's "
+            f"namespace, not a class, and fails release. Remove it, or copy the "
+            f"class from action_search.py --details <id> if one is listed."
+        )
+    elif cls.startswith("Test."):
+        issues.append(
+            f"ERROR: Action '{label}' is a CrowdStrike Test catalog fixture "
+            f"(class '{cls}'), which fails release. Use a real action: "
+            f"action_search.py --search lists the real ones."
+        )
+
+
 def _validate_action(label, action, issues):
     """Validate a single action dict."""
     if not isinstance(action, dict):
@@ -359,6 +384,7 @@ def _validate_action(label, action, issues):
         )
     if "name" not in action:
         issues.append(f"ERROR: Action '{label}' missing required 'name' field")
+    _validate_action_class(label, action, issues)
     if "class" in action and "version_constraint" not in action:
         issues.append(
             f"ERROR: Action '{label}' has 'class' but missing "

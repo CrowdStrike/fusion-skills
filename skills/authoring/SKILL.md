@@ -146,8 +146,8 @@ biggest time sink.
 ```
 
 For each action you discover, record: `id` (an opaque catalog identifier), `name`, input
-fields/types, its `version_constraint` (nearly all have one), `class` if any,
-and whether it is a plugin action (needs a `config_id`).
+fields/types, its `version_constraint` (nearly all have one), `class` only if `--details` lists one (never the namespace),
+and whether it is a plugin action (needs a `config_id`). Never use a `[CrowdStrike Test]` fixture.
 
 > If a long-lived local cache might be hiding newly shipped actions, refresh it:
 > `../../scripts/python.sh scripts/action_search.py --clear-cache`. The cache also auto-refreshes
