@@ -49,7 +49,7 @@ An execution's top-level `status` in the execution-results API is `In progress` 
   variables (for CI/overrides) or the TOML profile:
   - `FALCON_CLIENT_ID`
   - `FALCON_CLIENT_SECRET`
-  - `FALCON_BASE_URL` (optional; FalconPy discovers US-1, US-2, and EU-1, so set it for any other cloud, such as US-3 or GovCloud)
+  - `FALCON_BASE_URL` (optional; FalconPy discovers US-1, US-2, and EU-1, so set it for any other cloud, such as US-3, US-GOV-1, US-GOV-2, or SA-1; SA-1 needs the full URL)
 
   Run `/crowdstrike-falcon-fusion:setup` to configure credentials interactively (writes the TOML profile).
 - An API client with the **Workflow** API scope: **Write** to execute or cancel a run, **Read** for results. The execution-log queries in `references/execution-log-queries.md` also need **NGSIEM** (Write to start a search, Read for its results).

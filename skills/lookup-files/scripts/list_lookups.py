@@ -146,7 +146,8 @@ def main():
     )
     parser.add_argument(
         "--domain", "-d", choices=DOMAIN_CHOICES, default="all",
-        help="Search domain filter (default: all)"
+        help="Repository to list (default: all, the search-all repository where "
+             "create_lookup.py uploads). It lists only that repository's files"
     )
     parser.add_argument(
         "--json", action="store_true",

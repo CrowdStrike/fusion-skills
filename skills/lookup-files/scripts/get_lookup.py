@@ -69,7 +69,7 @@ def main():
     )
     parser.add_argument(
         "--domain", "-d", choices=DOMAIN_CHOICES, default="all",
-        help="Search domain (default: all)"
+        help="Repository the file is in (default: all, where create_lookup.py uploads)"
     )
     args = parser.parse_args()
 

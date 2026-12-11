@@ -74,6 +74,15 @@ class TestMain:
         assert output["success"] is False
         assert "--confirm" in output["error"]
 
+    def test_dashboards_domain_is_not_offered(self, monkeypatch):
+        """The delete endpoint rejects the dashboards view, so argparse does too."""
+        monkeypatch.setattr(sys, "argv", [
+            "delete_lookup.py", "--name", "test.csv", "--domain", "dashboards", "--confirm",
+        ])
+        with pytest.raises(SystemExit) as exc:
+            delete_lookup.main()
+        assert exc.value.code == 2
+
     def test_interactive_cancel(self, monkeypatch, capsys):
         """Answering 'n' to the prompt cancels with exit code 0."""
         monkeypatch.setattr(sys, "argv", ["delete_lookup.py", "--name", "test.csv"])
