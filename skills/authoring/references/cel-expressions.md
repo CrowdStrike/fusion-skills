@@ -118,7 +118,9 @@ Test if a field is present. CEL's `has()` takes a field selection (the last step
 must be `.name`), not an index. `has(data.optional_field)` releases, and
 `has(data['optional_field'])` fails release (both confirmed live). Selecting a
 field of an indexed value is fine, as the Pulsedive example does:
-`has(data['WorkflowCustomVariable.result'].risk)`. To read a top-level value that
+`has(data['WorkflowCustomVariable.result'].risk)`. The same goes for a list element:
+`has(data['Q.results'][0].SHA256)` releases and `has(data['Q.results'][0]['SHA256'])`
+fails release (both confirmed live). `validate.py` flags a `has()` that ends in an index. To read a top-level value that
 may be missing, especially one whose name has dots, use the null-safe form, which
 is the preferred way:
 ```
@@ -142,6 +144,12 @@ Subtract a `duration(...)` to shift the window, for example one hour before the 
 int((cs.timestamp.parse(data['Trigger.ObservedTime'], 'RFC3339') - duration('1h') - timestamp('1970-01-01T00:00:00Z')).getMilliseconds())
 ```
 `.getMilliseconds()` on a duration returns the **total** milliseconds, not a 0–999 component. Verified live: an `ObservedTime` of `2026-08-21T12:00:00Z` yields `1787313600000` (end) and `1787310000000` (start, one hour earlier).
+
+For a time-scoped Event Search link, don't invent `start=`/`end=` query parameters. The Event Search URL carries the CQL query URL-encoded, ending in a `setTimeInterval()` call: splice these values between the `%22` (`"`) that wrap each value (`%3D` is `=`, `%2C` is `,`):
+```
+...setTimeInterval(end%3D%22${int((cs.timestamp.parse(data['Trigger.ObservedTime'], 'RFC3339') - timestamp('1970-01-01T00:00:00Z')).getMilliseconds())}%22%2Cstart%3D%22${int((cs.timestamp.parse(data['Trigger.ObservedTime'], 'RFC3339') - duration('1h') - timestamp('1970-01-01T00:00:00Z')).getMilliseconds())}%22)...
+```
+To build the encoded URL, run the query in Event Search with `start` and `end` left empty, copy the URL from the address bar, and insert the values between the `%22`s.
 
 ---
 
