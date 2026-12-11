@@ -204,6 +204,42 @@ loops:
         flagged = any("cs.placeholder.new" in i for i in validate.structural_check(str(f)))
         assert flagged is (where != "comment")
 
+    @pytest.mark.parametrize("expr,flagged", [
+        # Both forms the release check rejects (confirmed live).
+        ("has(data['Q.results'][0]['SHA256'])", True),
+        ("has(data['optional_field'])", True),
+        # A field selection after an index releases.
+        ("has(data['Q.results'][0].SHA256)", False),
+        ("has(data['WorkflowCustomVariable.result'].risk)", False),
+        # 'has(' inside a string literal is not a call.
+        ("data['note'] == 'has(x[0])'", False),
+        ("data['Q.results'][0].SHA256 != null", False),
+    ])
+    def test_has_ending_in_an_index_is_an_error(self, tmp_path, expr, flagged):
+        f = tmp_path / "has_index.yaml"
+        f.write_text(f"""\
+# Header
+name: Has index
+trigger:
+  type: On demand
+  next:
+    - gate
+actions:
+  Start:
+    id: aabbccdd11223344aabbccdd11223344
+    name: Print data
+    properties:
+      text_data: hi
+conditions:
+  gate:
+    next:
+      - Start
+    cel_expression: "{expr}"
+""")
+        issues = [i for i in validate.structural_check(str(f)) if "has(" in i and "ends in an index" in i]
+        assert bool(issues) is flagged
+        assert all(i.startswith("ERROR") for i in issues)
+
     def test_long_hex_action_id_accepted(self, tmp_path):
         """A real id longer than 32 hex (e.g. an RTR action) is accepted."""
         f = tmp_path / "long_id.yaml"

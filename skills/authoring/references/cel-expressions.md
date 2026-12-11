@@ -118,7 +118,9 @@ Test if a field is present. CEL's `has()` takes a field selection (the last step
 must be `.name`), not an index. `has(data.optional_field)` releases, and
 `has(data['optional_field'])` fails release (both confirmed live). Selecting a
 field of an indexed value is fine, as the Pulsedive example does:
-`has(data['WorkflowCustomVariable.result'].risk)`. To read a top-level value that
+`has(data['WorkflowCustomVariable.result'].risk)`. The same goes for a list element:
+`has(data['Q.results'][0].SHA256)` releases and `has(data['Q.results'][0]['SHA256'])`
+fails release (both confirmed live). `validate.py` flags a `has()` that ends in an index. To read a top-level value that
 may be missing, especially one whose name has dots, use the null-safe form, which
 is the preferred way:
 ```

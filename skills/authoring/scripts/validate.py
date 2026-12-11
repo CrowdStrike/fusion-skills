@@ -1338,6 +1338,36 @@ def _validate_placeholder_cel(cel_texts, issues):
         )
 
 
+_HAS_CALL_RE = re.compile(r"(?<![\w.])has\s*\(")
+
+
+def _has_arguments(text):
+    """Yield the argument text of each has(...) call outside a string literal."""
+    masked = _STRING_LITERAL_RE.sub(lambda m: m.group(0)[0] + " " * (len(m.group(0)) - 2) + m.group(0)[-1], text)
+    for match in _HAS_CALL_RE.finditer(masked):
+        depth, i = 1, match.end()
+        while i < len(masked) and depth:
+            depth += {"(": 1, ")": -1}.get(masked[i], 0)
+            i += 1
+        if not depth:
+            yield text[match.end():i - 1].strip()
+
+
+def _validate_has_index(cel_texts, issues):
+    """Flag has() whose argument ends in an index instead of a field name.
+
+    CEL's has() takes a field selection. has(x[0].SHA256) releases, while
+    has(x[0]['SHA256']) and has(data['field']) fail release (confirmed live).
+    """
+    bad = sorted({arg for text in cel_texts for arg in _has_arguments(text) if arg.endswith("]")})
+    for arg in bad:
+        issues.append(
+            f"ERROR: has({arg}) ends in an index, which fails release: has() needs a "
+            "field selection such as has(x[0].name). Use that form, or a null-safe "
+            "read like data[?'field'].orValue('') or x[0].name != null."
+        )
+
+
 def _validate_recon_trigger_fields(trigger, refs, issues):
     """Flag exposed data record fields that release rejects on the Recon trigger.
 
@@ -1804,6 +1834,7 @@ def structural_check(file_path):
     _validate_trigger_namespace(trigger, refs, issues)
     _validate_complex_trigger_fields(trigger, refs, issues)
     _validate_placeholder_cel(cel_texts, issues)
+    _validate_has_index(cel_texts, issues)
     _validate_recon_trigger_fields(trigger, refs, issues)
     _validate_ondemand_param_refs(trigger, file_path, issues)
     _validate_pinned_data_paths(data, file_path, issues)
