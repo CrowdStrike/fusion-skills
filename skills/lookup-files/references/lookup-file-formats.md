@@ -10,7 +10,7 @@ options: [.csv .json]` ([Next-Gen SIEM Lookup APIs](https://docs.crowdstrike.com
 
 Lookup files are most commonly uploaded as CSV (comma-separated values).
 
-### Requirements
+### CSV requirements
 
 - **Header row required.** The first row must contain column names. Headers can't be empty and must be unique.
 - **At least 2 columns.**
@@ -38,7 +38,7 @@ ip,category,source,added_date
 
 Lookup files can also be uploaded as JSON.
 
-### Requirements
+### JSON requirements
 
 - **Valid JSON, as an array of objects or an object of objects.** Both shapes upload.
 - **Consistent schema.** Each object should have the same keys.

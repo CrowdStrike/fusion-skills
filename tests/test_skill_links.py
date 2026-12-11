@@ -75,21 +75,44 @@ def test_scan_resolves_reference_links_from_their_own_directory(tmp_path):
     assert outside == ["skills/demo/references/guide.md:2 -> ../../other/SKILL.md"]
 
 
-def _anchors(path):
-    """GitHub-style anchors for every heading in a markdown file, outside code fences."""
-    anchors, seen, in_fence = set(), {}, False
+def _headings(path):
+    """(line number, GitHub-style anchor) for every heading in a markdown file, outside code fences."""
+    in_fence = False
     with open(path, encoding="utf-8") as f:
-        for line in f:
+        for lineno, line in enumerate(f, 1):
             if line.lstrip().startswith("```"):
                 in_fence = not in_fence
                 continue
             match = None if in_fence else re.match(r"#{1,6}\s+(.*?)\s*$", line)
             if match:
-                slug = re.sub(r"[^\w\- ]", "", match.group(1).lower()).replace(" ", "-")
-                count = seen.get(slug, 0)
-                seen[slug] = count + 1
-                anchors.add(slug if count == 0 else f"{slug}-{count}")
-    return anchors
+                yield lineno, re.sub(r"[^\w\- ]", "", match.group(1).lower()).replace(" ", "-")
+
+
+def _anchors(path):
+    return {anchor for _, anchor in _headings(path)}
+
+
+def _repeated_headings(skills_root=_SKILLS):
+    """Headings that repeat within one skill markdown file, so their anchors would collide."""
+    offenders = []
+    for skill in sorted(os.listdir(skills_root)):
+        skill_dir = os.path.join(skills_root, skill)
+        if not os.path.isfile(os.path.join(skill_dir, "SKILL.md")):
+            continue
+        for path in _skill_markdown(skill_dir):
+            seen = {}
+            for lineno, anchor in _headings(path):
+                if anchor in seen:
+                    rel = os.path.relpath(path, os.path.dirname(skills_root))
+                    offenders.append(f"{rel}:{lineno} repeats #{anchor} (line {seen[anchor]})")
+                seen.setdefault(anchor, lineno)
+    return offenders
+
+
+def test_no_repeated_headings():
+    """Each heading in a skill file is unique, so every #anchor names exactly one section."""
+    offenders = _repeated_headings()
+    assert not offenders, f"repeated headings (rename one, e.g. 'CSV requirements'): {offenders}"
 
 
 def _broken_anchors(skills_root=_SKILLS):
@@ -109,8 +132,8 @@ def test_link_anchors_exist():
 
 
 def test_anchor_check_reads_headings_not_code(tmp_path):
-    """Headings slug GitHub's way, repeats get -1, and a '#' line in a code fence isn't one,
-    including a fence opened indented inside a list item."""
+    """Headings slug GitHub's way, repeats are flagged, and a '#' line in a code fence
+    isn't a heading, including a fence opened indented inside a list item."""
     skill = tmp_path / "skills" / "demo"
     (skill / "references").mkdir(parents=True)
     (skill / "SKILL.md").write_text(
@@ -118,17 +141,19 @@ def test_anchor_check_reads_headings_not_code(tmp_path):
         "```\n# not-a-heading\n```\n"
         "- a list item whose code block is indented:\n"
         "  ```bash\n# also-not-a-heading\n  ```\n"
-        "[a](#keeping-the-secret-in-1password) [b](#notes-1) [c](#not-a-heading)"
+        "[a](#keeping-the-secret-in-1password) [b](#notes) [c](#not-a-heading)"
         " [f](#also-not-a-heading)\n"
     )
     (skill / "references" / "page.md").write_text(
         "[d](../SKILL.md#notes) [e](../SKILL.md#missing)\n"
     )
-    assert _broken_anchors(str(tmp_path / "skills")) == [
+    root = str(tmp_path / "skills")
+    assert _broken_anchors(root) == [
         "skills/demo/SKILL.md:11 -> #not-a-heading",
         "skills/demo/SKILL.md:11 -> #also-not-a-heading",
         "skills/demo/references/page.md:1 -> ../SKILL.md#missing",
     ]
+    assert _repeated_headings(root) == ["skills/demo/SKILL.md:3 repeats #notes (line 2)"]
 
 
 def test_link_targets_exist():
