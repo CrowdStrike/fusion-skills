@@ -6,6 +6,7 @@ All API calls are mocked; no CrowdStrike credentials are needed.
 import json
 
 import pytest
+import yaml
 from unittest.mock import MagicMock
 
 import trigger_search
@@ -123,6 +124,13 @@ class TestListAllTriggers:
             "Scheduled",
             "Inbound webhook",
         }
+
+    def test_scheduled_example_pins_the_trigger(self):
+        # Agents copy this template, so it carries the ~1 pin console exports use.
+        scheduled = trigger_search.list_all_triggers()["Scheduled"]["yaml_example"]
+        trigger = yaml.safe_load(scheduled)["trigger"]
+        assert trigger["version_constraint"] == "~1"
+        assert trigger["event"] == "Schedule"
 
     def test_signal_example_requires_event(self):
         # The Signal example must teach the event: field, not a hex id.
