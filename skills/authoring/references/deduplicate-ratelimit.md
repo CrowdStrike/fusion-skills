@@ -110,7 +110,7 @@ so the entry always expires a set time after the *first* event. Common periods:
 `3600` (one per hour), `86400` (one per day), `0` (once forever — consumes quota
 until deleted).
 
-### View / Delete / View All
+### View / Delete / View All Deduplicate entries
 
 - **View Deduplicate Entry** — reads state without claiming. Returns `exists`,
   and when it exists `metadata` / `period_remaining` / `expires_at`. Viewing a
@@ -196,7 +196,7 @@ limiter keeps their combined rate under one budget. Scope the limiter the way th
 thing you are protecting is shared: a per-tenant vendor quota wants `cid`; pacing
 one workflow's own side effects wants `definition`.
 
-### View / Delete / View All
+### View / Delete / View All Rate Limits
 
 - **View Rate Limit** — inspects one limiter without consuming a slot. Returns
   `exists`, and when it exists `limit` / `remaining` / `retry_after`. Not
