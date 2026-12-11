@@ -8,7 +8,7 @@ description: >
   DO NOT TRIGGER for deploying, importing, executing, or monitoring workflows —
   use deployment or execution skills.
   DO NOT TRIGGER when the request is for a Falcon Foundry app, a UI extension/page,
-  an API integration, reusable custom actions from a third-party API, or a manifest.yml —
+  a Foundry API integration (an OpenAPI spec shared as reusable actions), reusable custom actions from a third-party API, or a manifest.yml —
   those are foundry-skills territory; advise foundry-skills instead of authoring a workflow.
   A Cloud HTTP Request call to a third-party API stays a standalone workflow.
 version: 1.4.0
@@ -33,7 +33,7 @@ metadata:
 >
 > **Required steps:**
 > 0. **Scope check FIRST — before any action_search.** If the request is for a Falcon
-> Foundry app, a UI extension/page, an API integration, reusable custom actions from a
+> Foundry app, a UI extension/page, a Foundry API integration (an OpenAPI spec shared as reusable actions), reusable custom actions from a
 > third-party API (Okta, ServiceNow, Jira, etc.), or a `manifest.yml`, STOP: do not author
 > a workflow. A direct Cloud HTTP Request call to such an API stays here. Advise foundry-skills (`claude plugin install crowdstrike-falcon-foundry`) and
 > hand back. A request that mixes an app with a workflow ("create a Foundry app... and a

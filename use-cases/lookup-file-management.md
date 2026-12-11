@@ -71,9 +71,8 @@ action ID covers a few named variants (e.g. append CSV-only and append-to-existi
 Save lookup file and Delete lookup file aren't in the example YAML. Their IDs come from the live
 action catalog (`action_search.py --search "lookup file"`), where both are at `1.0.2`. Save lookup
 file replaces the metadata check and the create/overwrite branch with one step when you only ever
-overwrite. The Fusion docs limit Create and Overwrite to 5 files in 30 seconds, an uploaded file of
-up to 10 MB, and about 1 MB of inline text. The catalog descriptions of Save, Append, and Update
-give the same 5-in-30-seconds limit.
+overwrite. The Falcon Fusion docs limit Create and Overwrite to 5 files in 30 seconds, and the
+catalog descriptions of Save, Append, and Update give the same limit.
 
 The Receive email trigger uses `event: MonitoredEmail`, `type: Signal`, `version_constraint: ~1`,
 and requires the O365 Monitored Mailbox app from the CrowdStrike Store. The Scheduled/Cloud HTTP

@@ -76,7 +76,7 @@ path.
 | Action | Type | Purpose |
 |--------|------|---------|
 | Event Query | `Inline.QueryEvent` | Runs the query and, with CSV export on, exposes a `file_csv` output. `version_constraint: ~1` |
-| Save lookup file | `5fd1eee8678f5c1aafc4c7f2ed2e549c` | Writes the CSV to a Next-Gen SIEM lookup table, creating it or overwriting it (see the lookup-files skill). `version_constraint: ~1` |
+| Save lookup file | `5fd1eee8678f5c1aafc4c7f2ed2e549c` | Writes the CSV to a Falcon Next-Gen SIEM lookup table, creating it or overwriting it (see the lookup-files skill). `version_constraint: ~1` |
 
 ## Common Pitfalls
 
@@ -93,7 +93,7 @@ path.
   (`bd97b8cdd275c4aa09564189f725ae24`) replaces the rows that match on
   `lookup_file_csv_key_columns` and adds the rest. Outside a workflow, the lookup-files skill's
   `update_lookup.py --mode append` or `--mode update --key-columns <cols>` does the same through
-  the entries endpoint. The Fusion docs limit Create and Overwrite lookup file to 5 files per 30
+  the entries endpoint. The Falcon Fusion docs limit Create and Overwrite lookup file to 5 files per 30
   seconds, and the catalog gives Save, Append, and Update the same limit. A workflow can only
   overwrite a lookup file that a workflow created.
 

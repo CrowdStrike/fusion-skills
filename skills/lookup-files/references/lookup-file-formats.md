@@ -82,9 +82,8 @@ comes back only under the name you give `column=` and list in `include=`
 
 | Limit | Value |
 |-------|-------|
-| File size through the API | CSV 200 MB, JSON 100 MB |
 | Update frequency | The API docs say to update a file no more than once per hour |
-| Fusion Create and Overwrite lookup file | The docs give 10 MB per uploaded file, about 1 MB of inline text, and at most 5 files in 30 seconds. The action catalog's own field text says 100 MB and 900 KB, so stay under the docs' figures. The catalog gives Save, Append, and Update the same 5-in-30-seconds limit |
+| Falcon Fusion Create and Overwrite lookup file | At most 5 files in 30 seconds. The catalog gives Save, Append, and Update the same limit. For large files, send incremental `--mode update` batches instead of re-uploading the whole file |
 | Console editor | Files under 1,000 rows and under 100 MB can be edited in place |
 
 Sources: [Next-Gen SIEM Lookup APIs](https://docs.crowdstrike.com/access?ft:originId=n53826fc),

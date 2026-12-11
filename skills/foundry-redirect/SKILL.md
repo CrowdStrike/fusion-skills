@@ -4,8 +4,8 @@ description: >
   TRIGGER when the user asks to "build a Foundry app", "create a Foundry app",
   mentions manifest.yml, or needs a UI page/extension, serverless function,
   collection, or a Foundry API integration (an OpenAPI spec that shares a third-party
-  API's operations, such as Okta, ServiceNow, or Jira, as reusable Fusion actions) built.
-  DO NOT TRIGGER for a standalone Fusion workflow that only wires together existing
+  API's operations, such as Okta, ServiceNow, or Jira, as reusable Falcon Fusion actions) built.
+  DO NOT TRIGGER for a standalone Falcon Fusion workflow that only wires together existing
   actions, or that calls a third-party API directly with a Cloud HTTP Request. This skill declines Foundry-app requests and points to
   the crowdstrike-falcon-foundry plugin, so the redirect works even without plugin
   hooks. It yields to the real Foundry plugin when that plugin is also installed.

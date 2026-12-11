@@ -107,8 +107,63 @@ class TestUpdateEntries:
         assert "Inconsistent" in msg
 
 
+    def test_unknown_mode_fails_before_the_api(self, csv_file, monkeypatch, fake_credentials):
+        monkeypatch.setattr(update_lookup, "get_ngsiem_client",
+                            lambda: pytest.fail("must not call the API"))
+        success, msg = update_lookup.update_entries(str(csv_file), "remote.csv", "replace")
+        assert not success
+        assert msg == "Unknown entries mode 'replace' (expected append or update)"
+
+    def test_missing_file_returns_the_api_message(self, csv_file, monkeypatch, fake_credentials):
+        """Append doesn't create a file: live, a missing name gets 404 "lookup file not found"."""
+        _capturing_client(monkeypatch, "update_lookup_file_entries", {
+            "status_code": 404,
+            "body": {"errors": [{"code": 404, "message": "lookup file not found"}], "resources": None},
+        })
+        success, msg = update_lookup.update_entries(str(csv_file), "missing.csv", "append")
+        assert (success, msg) == (False, "lookup file not found")
+
+
 class TestMain:
     """Test the CLI entry point."""
+
+    @pytest.mark.parametrize("extra, mode", [
+        ([], "replace"),
+        (["--mode", "append"], "append"),
+        (["--mode", "update", "--key-columns", "ip"], "update"),
+    ], ids=["replace", "append", "update"])
+    def test_main_text_success_names_the_file_and_mode(
+        self, csv_file, monkeypatch, fake_credentials, capsys, extra, mode,
+    ):
+        method = "update_lookup_file" if mode == "replace" else "update_lookup_file_entries"
+        _capturing_client(monkeypatch, method)
+        monkeypatch.setattr(sys, "argv", [
+            "update_lookup.py", "--name", "remote.csv", "--file", str(csv_file), *extra,
+        ])
+        update_lookup.main()
+        out = capsys.readouterr().out
+        assert "Filename : remote.csv" in out
+        assert f"Mode     : {mode}" in out
+
+    @pytest.mark.parametrize("extra", [
+        ["--mode", "append"],
+        ["--mode", "update", "--key-columns", "ip"],
+    ], ids=["append", "update"])
+    def test_main_text_failure_prints_the_api_error_and_exits_1(
+        self, csv_file, monkeypatch, fake_credentials, capsys, extra,
+    ):
+        _capturing_client(monkeypatch, "update_lookup_file_entries", {
+            "status_code": 404, "body": {"errors": [{"message": "lookup file not found"}]},
+        })
+        monkeypatch.setattr(sys, "argv", [
+            "update_lookup.py", "--name", "remote.csv", "--file", str(csv_file), *extra,
+        ])
+        with pytest.raises(SystemExit) as exc:
+            update_lookup.main()
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        assert "FAILED: lookup file not found" in captured.err
+        assert "Mode     :" not in captured.out
 
     def test_main_missing_file_exits(self, monkeypatch, capsys):
         monkeypatch.setattr(
