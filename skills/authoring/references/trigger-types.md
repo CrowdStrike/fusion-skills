@@ -470,7 +470,7 @@ app template, not a standalone workflow.
   exports write. An ISO date such as `"2027-01-01"` fails release. The docs say to
   remove an `end_date` line that's in the past before importing, or the import can
   fail ([Manage Workflows](https://docs.crowdstrike.com/access?ft:originId=bb70fd80)).
-- **Pin.** Most Scheduled exports carry `version_constraint: ~1` on the trigger.
+- **Pin.** Give the trigger `version_constraint: ~1`, as most Scheduled exports do. A live probe released both an unpinned and a `~1` Scheduled trigger reading `Trigger.ObservedTime`, so the pin is for consistency with exports, not a release requirement.
 - **Frequency.** The console's shortest interval is **Minutes**, which offers every
   1 to 30 minutes and turns off **Skip if a previous execution is still in
   progress** ([Manage Workflows](https://docs.crowdstrike.com/access?ft:originId=bb70fd80)).
