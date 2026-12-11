@@ -143,7 +143,11 @@ int((cs.timestamp.parse(data['Trigger.ObservedTime'], 'RFC3339') - duration('1h'
 ```
 `.getMilliseconds()` on a duration returns the **total** milliseconds, not a 0–999 component. Verified live: an `ObservedTime` of `2026-08-21T12:00:00Z` yields `1787313600000` (end) and `1787310000000` (start, one hour earlier).
 
-For a time-scoped Event Search link, don't invent `start=`/`end=` query parameters: splice these values into the URL-encoded `setTimeInterval(end="…",start="…")` call as the case-management use case (`use-cases/case-management.md` in the repo) shows.
+For a time-scoped Event Search link, don't invent `start=`/`end=` query parameters. The Event Search URL carries the CQL query URL-encoded, ending in a `setTimeInterval()` call: splice these values between the `%22` (`"`) that wrap each value (`%3D` is `=`, `%2C` is `,`):
+```
+...setTimeInterval(end%3D%22${int((cs.timestamp.parse(data['Trigger.ObservedTime'], 'RFC3339') - timestamp('1970-01-01T00:00:00Z')).getMilliseconds())}%22%2Cstart%3D%22${int((cs.timestamp.parse(data['Trigger.ObservedTime'], 'RFC3339') - duration('1h') - timestamp('1970-01-01T00:00:00Z')).getMilliseconds())}%22)...
+```
+To build the encoded URL, run the query in Event Search with `start` and `end` left empty, copy the URL from the address bar, and insert the values between the `%22`s.
 
 ---
 
