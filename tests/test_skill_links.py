@@ -109,19 +109,24 @@ def test_link_anchors_exist():
 
 
 def test_anchor_check_reads_headings_not_code(tmp_path):
-    """Headings slug GitHub's way, repeats get -1, and a '#' line in a code fence isn't a heading."""
+    """Headings slug GitHub's way, repeats get -1, and a '#' line in a code fence isn't one,
+    including a fence opened indented inside a list item."""
     skill = tmp_path / "skills" / "demo"
     (skill / "references").mkdir(parents=True)
     (skill / "SKILL.md").write_text(
         "## Keeping the secret: in 1Password\n## Notes\n## Notes\n"
         "```\n# not-a-heading\n```\n"
-        "[a](#keeping-the-secret-in-1password) [b](#notes-1) [c](#not-a-heading)\n"
+        "- a list item whose code block is indented:\n"
+        "  ```bash\n# also-not-a-heading\n  ```\n"
+        "[a](#keeping-the-secret-in-1password) [b](#notes-1) [c](#not-a-heading)"
+        " [f](#also-not-a-heading)\n"
     )
     (skill / "references" / "page.md").write_text(
         "[d](../SKILL.md#notes) [e](../SKILL.md#missing)\n"
     )
     assert _broken_anchors(str(tmp_path / "skills")) == [
-        "skills/demo/SKILL.md:7 -> #not-a-heading",
+        "skills/demo/SKILL.md:11 -> #not-a-heading",
+        "skills/demo/SKILL.md:11 -> #also-not-a-heading",
         "skills/demo/references/page.md:1 -> ../SKILL.md#missing",
     ]
 
