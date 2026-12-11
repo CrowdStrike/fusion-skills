@@ -1,9 +1,11 @@
 """Links in skill markdown (SKILL.md and references) and use cases must resolve.
 
-Assistants other than Claude Code install each skill as its own package, and
-awesome-copilot's valid-refs check rejects links that leave the skill directory
-(outside-skill-dir) or point at files that don't exist. Name a sibling skill in
-prose instead of linking into it.
+Outside a full-repo install, a skill can be installed on its own: the
+~/.agents/skills/ setup for Codex symlinks each skill separately, and
+awesome-copilot's valid-refs check rejects SKILL.md links that leave the skill
+directory (outside-skill-dir). A link that climbs out of the skill then points
+at nothing. Name a sibling skill or use case in prose, and when the reader
+needs that guidance to finish the task, copy it into the skill instead.
 """
 
 import os
@@ -23,18 +25,18 @@ def _skill_markdown(skill_dir):
                 yield os.path.join(dirpath, name)
 
 
-def _skill_links():
+def _skill_links(skills_root=_SKILLS):
     """Yield (location, target, resolved path, skill dir) for each relative link in a skill's markdown.
 
     A link resolves from the file it's in, so one in references/ that climbs
     out with ../../ leaves the package just as a SKILL.md link would.
     """
-    for skill in sorted(os.listdir(_SKILLS)):
-        skill_dir = os.path.join(_SKILLS, skill)
+    for skill in sorted(os.listdir(skills_root)):
+        skill_dir = os.path.join(skills_root, skill)
         if not os.path.isfile(os.path.join(skill_dir, "SKILL.md")):
             continue
         for path in _skill_markdown(skill_dir):
-            rel = os.path.relpath(path, _ROOT)
+            rel = os.path.relpath(path, os.path.dirname(skills_root))
             with open(path, encoding="utf-8") as f:
                 for lineno, line in enumerate(f, 1):
                     for target in _LINK.findall(line):
@@ -54,6 +56,22 @@ def test_no_links_outside_skill_dir():
         if os.path.commonpath([resolved, skill_dir]) != skill_dir
     ]
     assert not offenders, f"links leave the skill directory: {offenders}"
+
+
+def test_scan_resolves_reference_links_from_their_own_directory(tmp_path):
+    """A references/ page may link back to ../SKILL.md; ../../ leaves the package."""
+    refs = tmp_path / "skills" / "demo" / "references"
+    refs.mkdir(parents=True)
+    (refs.parent / "SKILL.md").write_text("[guide](references/guide.md)\n")
+    (refs / "guide.md").write_text(
+        "[back](../SKILL.md)\n[sibling](../../other/SKILL.md)\n"
+    )
+    outside = [
+        f"{loc} -> {target}"
+        for loc, target, resolved, skill_dir in _skill_links(str(tmp_path / "skills"))
+        if os.path.commonpath([resolved, skill_dir]) != skill_dir
+    ]
+    assert outside == ["skills/demo/references/guide.md:2 -> ../../other/SKILL.md"]
 
 
 def test_link_targets_exist():
