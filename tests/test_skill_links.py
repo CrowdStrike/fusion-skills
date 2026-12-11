@@ -14,26 +14,40 @@ _SKILLS = os.path.join(_ROOT, "skills")
 _LINK = re.compile(r"\]\(([^)\s]+)\)")
 
 
+def _skill_markdown(skill_dir):
+    """Yield every markdown file in a skill's package: SKILL.md and its references."""
+    for dirpath, dirnames, filenames in os.walk(skill_dir):
+        dirnames.sort()
+        for name in sorted(filenames):
+            if name.endswith(".md"):
+                yield os.path.join(dirpath, name)
+
+
 def _skill_links():
-    """Yield (location, target, resolved path, skill dir) for each relative SKILL.md link."""
+    """Yield (location, target, resolved path, skill dir) for each relative link in a skill's markdown.
+
+    A link resolves from the file it's in, so one in references/ that climbs
+    out with ../../ leaves the package just as a SKILL.md link would.
+    """
     for skill in sorted(os.listdir(_SKILLS)):
         skill_dir = os.path.join(_SKILLS, skill)
-        path = os.path.join(skill_dir, "SKILL.md")
-        if not os.path.isfile(path):
+        if not os.path.isfile(os.path.join(skill_dir, "SKILL.md")):
             continue
-        with open(path, encoding="utf-8") as f:
-            for lineno, line in enumerate(f, 1):
-                for target in _LINK.findall(line):
-                    if re.match(r"[a-z]+:|#", target):
-                        continue
-                    resolved = os.path.normpath(
-                        os.path.join(skill_dir, target.split("#")[0].split("?")[0])
-                    )
-                    yield f"skills/{skill}/SKILL.md:{lineno}", target, resolved, skill_dir
+        for path in _skill_markdown(skill_dir):
+            rel = os.path.relpath(path, _ROOT)
+            with open(path, encoding="utf-8") as f:
+                for lineno, line in enumerate(f, 1):
+                    for target in _LINK.findall(line):
+                        if re.match(r"[a-z]+:|#", target):
+                            continue
+                        resolved = os.path.normpath(os.path.join(
+                            os.path.dirname(path), target.split("#")[0].split("?")[0]
+                        ))
+                        yield f"{rel}:{lineno}", target, resolved, skill_dir
 
 
 def test_no_links_outside_skill_dir():
-    """No SKILL.md link may resolve outside its own skill directory."""
+    """No link in a skill's markdown may resolve outside its own skill directory."""
     offenders = [
         f"{loc} -> {target}"
         for loc, target, resolved, skill_dir in _skill_links()
@@ -43,7 +57,7 @@ def test_no_links_outside_skill_dir():
 
 
 def test_link_targets_exist():
-    """Every SKILL.md link must point at a file or directory that exists."""
+    """Every link in a skill's markdown must point at a file or directory that exists."""
     offenders = [
         f"{loc} -> {target}"
         for loc, target, resolved, _ in _skill_links()
