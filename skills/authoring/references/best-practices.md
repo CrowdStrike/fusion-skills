@@ -94,6 +94,22 @@ The shipped `examples/threat-intel/domain-enrichment-pulsedive.yaml` builds its 
 - They're named for what they do ("Retrieve running processes", "Retrieve active network connections", "Get file"), so `action_search.py --search "RTR"` returns the whole `rtr.*` namespace: built-in commands first, then the CID's custom scripts. A `[CrowdStrike Test]` result such as "Test RTR Custom Command" is a test fixture and fails release.
 - They take no `class`. Writing the namespace as one (`class: rtr.list_processes`) fails release, while the same action with no `class` releases (both confirmed live).
 - They require an active sensor connection — if the host is offline, the action will fail
+- Give each RTR step a failure path and use its output. Set `continue_on_error: true`, then branch on that step's entry in the error list, as for other response actions (see the start of this file). Checked live: Retrieve running processes against an unknown device ID let the next node run, left `stdout` and `stderr` null, and added an error with `SourceNodeID` set to the step's key, `ErrorCode` 404, and the message "Host unreachable. The host may be offline." Put `stdout` where a responder will see it (a case or detection comment, or an email), and on the failure branch say the collection failed instead of reporting empty output.
+
+  ```yaml
+  RetrieveProcesses:
+      id: 26cd048c03f6be498e6ccccd6be2bb53
+      name: Retrieve running processes
+      version_constraint: ~1
+      continue_on_error: true
+      next:
+          - CollectionFailed
+      properties:
+          device_id: ${data['Trigger.Detection.EPP.Sensor.SensorID']}  # EPP trigger pinned ~1
+  # CollectionFailed condition:
+  #   data['Workflow.Execution.Errors'] != null && data['Workflow.Execution.Errors'].exists(e, e.SourceNodeID == 'RetrieveProcesses')
+  # then: comment that collection failed; else: comment with ${data['RetrieveProcesses.stdout']}
+  ```
 - Some RTR actions require elevated permissions (e.g., `runscript`, `put`)
 
 ### Third-party plugin actions
