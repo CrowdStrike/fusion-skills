@@ -174,6 +174,10 @@ check "the hint names the retry command" grep -q "FUSION_VENV_REFRESH_DAYS=0" <<
 : > "$LOG"
 "$SETUP" >/dev/null 2>&1
 check "a plain rerun waits for the next interval" bash -c "! [ -s '$LOG' ]"
+# A marker dated ahead of now is younger than any `find -mmin` cutoff, so only
+# the DAYS=0 shortcut can trigger this retry, whatever find's rounding.
+touch -t "$(date -d '+5 minutes' +%Y%m%d%H%M 2>/dev/null || date -v+5M +%Y%m%d%H%M)" "$MARKER"
+: > "$LOG"
 FUSION_VENV_REFRESH_DAYS=0 "$SETUP" >/dev/null 2>&1; rc=$?
 check "exits 0" test "$rc" -eq 0
 check "dependencies were reinstalled with --upgrade" installed_with_upgrade
