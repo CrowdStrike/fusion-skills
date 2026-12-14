@@ -204,17 +204,78 @@ loops:
         flagged = any("cs.placeholder.new" in i for i in validate.structural_check(str(f)))
         assert flagged is (where != "comment")
 
+    @pytest.mark.parametrize("expr,flagged", [
+        # Both forms the release check rejects (confirmed live).
+        ("has(data['Q.results'][0]['SHA256'])", True),
+        ("has(data['optional_field'])", True),
+        # A field selection after an index releases.
+        ("has(data['Q.results'][0].SHA256)", False),
+        ("has(data['WorkflowCustomVariable.result'].risk)", False),
+        # 'has(' inside a string literal is not a call.
+        ("data['note'] == 'has(x[0])'", False),
+        ("data['Q.results'][0].SHA256 != null", False),
+    ])
+    def test_has_ending_in_an_index_is_an_error(self, tmp_path, expr, flagged):
+        f = tmp_path / "has_index.yaml"
+        f.write_text(f"""\
+# Header
+name: Has index
+trigger:
+  type: On demand
+  next:
+    - gate
+actions:
+  Start:
+    id: aabbccdd11223344aabbccdd11223344
+    name: Print data
+    properties:
+      text_data: hi
+conditions:
+  gate:
+    next:
+      - Start
+    cel_expression: "{expr}"
+""")
+        issues = [i for i in validate.structural_check(str(f)) if "has(" in i and "ends in an index" in i]
+        assert bool(issues) is flagged
+        assert all(i.startswith("ERROR") for i in issues)
+
     def test_long_hex_action_id_accepted(self, tmp_path):
-        """A real id longer than 32 hex (e.g. an RTR action) is accepted."""
+        """An id longer than 32 hex passes the shape check. The live catalog's
+        one example is a CrowdStrike Test fixture, which the class check catches."""
         f = tmp_path / "long_id.yaml"
         f.write_text(
             VALID_WORKFLOW.replace(
                 "aabbccdd11223344aabbccdd11223344",
-                "089012345678abcdef9012a3b4c5d6e7f8",  # 34 hex, live RTR action
+                "089012345678abcdef9012a3b4c5d6e7f8",  # 34 hex
             )
         )
         issues = validate.structural_check(str(f))
         assert not any("invalid id" in i.lower() for i in issues)
+
+    @pytest.mark.parametrize("cls,message", [
+        # The namespace copied in as a class fails release (confirmed live).
+        ("rtr.list_processes", "namespace"),
+        ("rtr.custom_script", "namespace"),
+        # CrowdStrike Test fixtures fail release however they're set.
+        ("Test.RTR", "Test catalog fixture"),
+        # Real classes from the live catalog pass.
+        ("Inline.HTTPRequest", None),
+        ("CreateVariable", None),
+    ])
+    def test_action_class_must_be_a_real_class(self, tmp_path, cls, message):
+        f = tmp_path / "action_class.yaml"
+        f.write_text(VALID_WORKFLOW.replace(
+            "    name: Contain device\n",
+            f"    name: Contain device\n    class: {cls}\n    version_constraint: ~1\n",
+        ))
+        flagged = [i for i in validate.structural_check(str(f))
+                   if "namespace, not a class" in i or "Test catalog fixture" in i]
+        if message is None:
+            assert not flagged
+        else:
+            assert len(flagged) == 1 and message in flagged[0]
+            assert flagged[0].startswith("ERROR") and "'ContainHost'" in flagged[0]
 
     def test_fake_all_same_character_id(self, tmp_path):
         f = tmp_path / "fake_id.yaml"

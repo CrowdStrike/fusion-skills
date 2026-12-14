@@ -6,6 +6,7 @@ All API calls are mocked; no CrowdStrike credentials are needed.
 import json
 
 import pytest
+import yaml
 from unittest.mock import MagicMock
 
 import trigger_search
@@ -123,6 +124,13 @@ class TestListAllTriggers:
             "Scheduled",
             "Inbound webhook",
         }
+
+    def test_scheduled_example_pins_the_trigger(self):
+        # Agents copy this template, so it carries the ~1 pin console exports use.
+        scheduled = trigger_search.list_all_triggers()["Scheduled"]["yaml_example"]
+        trigger = yaml.safe_load(scheduled)["trigger"]
+        assert trigger["version_constraint"] == "~1"
+        assert trigger["event"] == "Schedule"
 
     def test_signal_example_requires_event(self):
         # The Signal example must teach the event: field, not a hex id.
@@ -377,6 +385,24 @@ class TestTriggerFields:
         out = capsys.readouterr().out
         assert hint in out
         assert ("NOT release-valid" in out) is rejected
+
+    def test_fields_steers_severity_display_name_to_numeric(self, monkeypatch, capsys):
+        monkeypatch.setattr(
+            trigger_search,
+            "search_trigger_fields",
+            lambda cat: [
+                {"path": "Trigger.Detection.Severity", "type": "int32", "display": "Severity"},
+                {"path": "Trigger.Detection.SeverityDisplayName",
+                 "type": "string", "display": "Severity (Display Name)"},
+            ],
+        )
+        monkeypatch.setattr("sys.argv", ["trigger_search.py", "--fields", "Investigatable/EPP"])
+        trigger_search.main()
+        out = capsys.readouterr().out
+        assert out.count("Branch on the numeric Severity") == 1
+        # The hint sits under SeverityDisplayName, not under Severity.
+        display_row = out.index("Trigger.Detection.SeverityDisplayName")
+        assert out.index("Branch on the numeric Severity") > display_row
 
     def test_fields_no_reject_note_off_ngsiem(self, monkeypatch, capsys):
         # A field rejected on NG-SIEM is not flagged under a different category.

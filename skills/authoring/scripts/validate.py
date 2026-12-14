@@ -35,7 +35,7 @@ PLACEHOLDER_PATTERN = re.compile(r"PLACEHOLDER_[A-Z_]+")
 # length or hex-only alphabet — real catalog ids vary by action type. Live
 # examples from the platform:
 #   ad9b77de3da84531b79740e5b4076571                             (32 hex, plain)
-#   089012345678abcdef9012a3b4c5d6e7f8                           (34 hex, RTR)
+#   9012345678abcdef9012a3b4c5d6e7f89                            (33 hex, a "CrowdStrike Test" catalog fixture)
 #   01gvk6e58p1815t6gz84000001_18df367939034f1bb97e336c5cd14de4  (26-char ULID _ 32 hex, custom IOC / API integration)
 #   96915a3748b64a079458e21f1fdf4b8c_<longer second segment>     (event query, unequal halves)
 # The lowercase-only alphabet still rejects UPPER_SNAKE placeholders
@@ -334,6 +334,31 @@ def _collect_node_labels(data):
     return labels
 
 
+# A real class is PascalCase, e.g. Inline.HTTPRequest or CreateVariable. A
+# lowercase dotted value such as rtr.list_processes is the action's namespace,
+# and setting it as the class fails release (confirmed live on Retrieve running
+# processes, which releases with no class). Test.* classes belong to the
+# "CrowdStrike Test" catalog fixtures, which fail release however they're set.
+_NAMESPACE_CLASS_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
+
+
+def _validate_action_class(label, action, issues):
+    """Flag a class that is really a namespace, or a test-fixture class."""
+    cls = str(action.get("class") or "")
+    if _NAMESPACE_CLASS_RE.match(cls):
+        issues.append(
+            f"ERROR: Action '{label}' has class '{cls}', which is the action's "
+            f"namespace, not a class, and fails release. Remove it, or copy the "
+            f"class from action_search.py --details <id> if one is listed."
+        )
+    elif cls.startswith("Test."):
+        issues.append(
+            f"ERROR: Action '{label}' is a CrowdStrike Test catalog fixture "
+            f"(class '{cls}'), which fails release. Use a real action: "
+            f"action_search.py --search lists the real ones."
+        )
+
+
 def _validate_action(label, action, issues):
     """Validate a single action dict."""
     if not isinstance(action, dict):
@@ -359,6 +384,7 @@ def _validate_action(label, action, issues):
         )
     if "name" not in action:
         issues.append(f"ERROR: Action '{label}' missing required 'name' field")
+    _validate_action_class(label, action, issues)
     if "class" in action and "version_constraint" not in action:
         issues.append(
             f"ERROR: Action '{label}' has 'class' but missing "
@@ -1338,6 +1364,36 @@ def _validate_placeholder_cel(cel_texts, issues):
         )
 
 
+_HAS_CALL_RE = re.compile(r"(?<![\w.])has\s*\(")
+
+
+def _has_arguments(text):
+    """Yield the argument text of each has(...) call outside a string literal."""
+    masked = _STRING_LITERAL_RE.sub(lambda m: m.group(0)[0] + " " * (len(m.group(0)) - 2) + m.group(0)[-1], text)
+    for match in _HAS_CALL_RE.finditer(masked):
+        depth, i = 1, match.end()
+        while i < len(masked) and depth:
+            depth += {"(": 1, ")": -1}.get(masked[i], 0)
+            i += 1
+        if not depth:
+            yield text[match.end():i - 1].strip()
+
+
+def _validate_has_index(cel_texts, issues):
+    """Flag has() whose argument ends in an index instead of a field name.
+
+    CEL's has() takes a field selection. has(x[0].SHA256) releases, while
+    has(x[0]['SHA256']) and has(data['field']) fail release (confirmed live).
+    """
+    bad = sorted({arg for text in cel_texts for arg in _has_arguments(text) if arg.endswith("]")})
+    for arg in bad:
+        issues.append(
+            f"ERROR: has({arg}) ends in an index, which fails release: has() needs a "
+            "field selection such as has(x[0].name). Use that form, or a null-safe "
+            "read like data[?'field'].orValue('') or x[0].name != null."
+        )
+
+
 def _validate_recon_trigger_fields(trigger, refs, issues):
     """Flag exposed data record fields that release rejects on the Recon trigger.
 
@@ -1804,6 +1860,7 @@ def structural_check(file_path):
     _validate_trigger_namespace(trigger, refs, issues)
     _validate_complex_trigger_fields(trigger, refs, issues)
     _validate_placeholder_cel(cel_texts, issues)
+    _validate_has_index(cel_texts, issues)
     _validate_recon_trigger_fields(trigger, refs, issues)
     _validate_ondemand_param_refs(trigger, file_path, issues)
     _validate_pinned_data_paths(data, file_path, issues)

@@ -90,6 +90,7 @@ trigger:
         - FirstActionName
     event: Schedule                 # REQUIRED — the trigger category
     type: Scheduled
+    version_constraint: ~1          # the pin console exports carry
     schedule:
         time_cycle: "0 */6 * * *"   # cron expression (every 6 hours)
         start_date: ""              # empty unless bounding the start
@@ -280,6 +281,11 @@ RELEASE_REJECTED_FIELDS = {
 }
 
 # Why each category's listed field isn't usable, and where to get the data.
+SEVERITY_DISPLAY_HINT = (
+    "Display text only. Branch on the numeric Severity field instead "
+    "(1-5: >= 4 is High or Critical, == 3 is Medium)."
+)
+
 RELEASE_REJECTED_HINTS = {
     "Investigatable/NGSIEM": (
         "NOT release-valid: advertised here but release rejects it as an "
@@ -334,6 +340,8 @@ def _print_fields(category, as_json):
             print(f"      {line}")
         if field["path"] in rejected:
             print(f"      {hint}")
+        if field["path"].endswith(".SeverityDisplayName"):
+            print(f"      {SEVERITY_DISPLAY_HINT}")
     print()
 
 
