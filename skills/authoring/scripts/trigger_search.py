@@ -90,6 +90,7 @@ trigger:
         - FirstActionName
     event: Schedule                 # REQUIRED — the trigger category
     type: Scheduled
+    version_constraint: ~1          # the pin console exports carry
     schedule:
         time_cycle: "0 */6 * * *"   # cron expression (every 6 hours)
         start_date: ""              # empty unless bounding the start
