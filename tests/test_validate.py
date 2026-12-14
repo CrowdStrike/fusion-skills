@@ -241,16 +241,41 @@ conditions:
         assert all(i.startswith("ERROR") for i in issues)
 
     def test_long_hex_action_id_accepted(self, tmp_path):
-        """A real id longer than 32 hex (e.g. an RTR action) is accepted."""
+        """An id longer than 32 hex passes the shape check. The live catalog's
+        one example is a CrowdStrike Test fixture, which the class check catches."""
         f = tmp_path / "long_id.yaml"
         f.write_text(
             VALID_WORKFLOW.replace(
                 "aabbccdd11223344aabbccdd11223344",
-                "089012345678abcdef9012a3b4c5d6e7f8",  # 34 hex, live RTR action
+                "089012345678abcdef9012a3b4c5d6e7f8",  # 34 hex
             )
         )
         issues = validate.structural_check(str(f))
         assert not any("invalid id" in i.lower() for i in issues)
+
+    @pytest.mark.parametrize("cls,message", [
+        # The namespace copied in as a class fails release (confirmed live).
+        ("rtr.list_processes", "namespace"),
+        ("rtr.custom_script", "namespace"),
+        # CrowdStrike Test fixtures fail release however they're set.
+        ("Test.RTR", "Test catalog fixture"),
+        # Real classes from the live catalog pass.
+        ("Inline.HTTPRequest", None),
+        ("CreateVariable", None),
+    ])
+    def test_action_class_must_be_a_real_class(self, tmp_path, cls, message):
+        f = tmp_path / "action_class.yaml"
+        f.write_text(VALID_WORKFLOW.replace(
+            "    name: Contain device\n",
+            f"    name: Contain device\n    class: {cls}\n    version_constraint: ~1\n",
+        ))
+        flagged = [i for i in validate.structural_check(str(f))
+                   if "namespace, not a class" in i or "Test catalog fixture" in i]
+        if message is None:
+            assert not flagged
+        else:
+            assert len(flagged) == 1 and message in flagged[0]
+            assert flagged[0].startswith("ERROR") and "'ContainHost'" in flagged[0]
 
     def test_fake_all_same_character_id(self, tmp_path):
         f = tmp_path / "fake_id.yaml"
