@@ -1,6 +1,8 @@
 # Runtime dependencies for the fusion-skills scripts.
 # crowdstrike-falconpy stays unpinned per CrowdStrike guidance (first-party, back-compatible).
-# The lower bound matches MIN_FALCONPY in common/scripts/auth.py, so an existing
-# venv upgrades: 1.6.5 is the first release whose export_definition takes `version`.
+# scripts/setup-python-venv.sh installs with --upgrade and refreshes weekly, so the venv
+# tracks its latest release. The lower bound is the oldest release the scripts work with
+# and matches MIN_FALCONPY in common/scripts/auth.py: 1.6.5 is the first release whose
+# export_definition takes `version`. Raise both together only when the code needs a newer one.
 crowdstrike-falconpy>=1.6.5
 pyyaml==6.0.4

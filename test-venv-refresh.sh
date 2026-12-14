@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+#
+# test-venv-refresh.sh — guards how scripts/setup-python-venv.sh keeps the
+# unpinned crowdstrike-falconpy current.
+#
+# pip and uv leave an installed package alone when it already satisfies the
+# requirement, so an install without --upgrade kept whatever FalconPy a venv got
+# on its first run. The script now installs with --upgrade and reinstalls once
+# the marker is older than FUSION_VENV_REFRESH_DAYS. A refresh that fails (no
+# network) keeps the working venv instead of failing every run.
+#
+# This test is hermetic: the real setup-python-venv.sh runs against a fake HOME,
+# a fake python3 and a fake pip that log their arguments. A failing uv sends it
+# down the pip path. No venv build, no network.
+set -uo pipefail
+
+REPO="$(cd "$(dirname "$0")" && pwd)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/venv-refresh.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+PASS=0
+FAIL=0
+check() { # check <desc> <command...>  — passes when the command succeeds
+  local desc="$1"; shift
+  if "$@"; then echo "  ✅ $desc"; PASS=$((PASS + 1));
+  else echo "  ❌ $desc"; FAIL=$((FAIL + 1)); fi
+}
+hash_of() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'; }
+
+mkdir -p "$WORK/plugin/scripts" "$WORK/bin"
+cp "$REPO/scripts/setup-python-venv.sh" "$REPO/scripts/python-detect.sh" "$WORK/plugin/scripts/"
+printf 'crowdstrike-falconpy>=1.6.5\npyyaml==6.0.4\n' > "$WORK/plugin/requirements.txt"
+SETUP="$WORK/plugin/scripts/setup-python-venv.sh"
+
+export HOME="$WORK/home"
+VENV="$HOME/.cache/claude-code-fusion/venv"
+MARKER="$VENV/.requirements.sha256"
+LOG="$WORK/pip.log"
+
+# A fake interpreter: reports 3.13, makes venvs, and logs any other call.
+# ENSUREPIP_FAIL makes `-m ensurepip` fail, as on a Python built without it.
+cat > "$WORK/fake-python" <<'PY'
+#!/usr/bin/env bash
+if [[ "$1" == "--version" ]]; then echo "Python 3.13.1"; exit 0; fi
+echo "python $*" >> "$PIP_LOG"
+if [[ "$1 $2" == "-m venv" ]]; then mkdir -p "$3/bin"; cp "$0" "$3/bin/python3"; exit 0; fi
+if [[ "$1 $2" == "-m ensurepip" && -n "${ENSUREPIP_FAIL:-}" ]]; then exit 1; fi
+PY
+# A fake pip: logs its arguments, and fails when PIP_FAIL is set (no network).
+cat > "$WORK/fake-pip" <<'PIP'
+#!/usr/bin/env bash
+echo "pip $*" >> "$PIP_LOG"
+[[ -z "${PIP_FAIL:-}" ]]
+PIP
+chmod +x "$WORK/fake-python" "$WORK/fake-pip"
+cp "$WORK/fake-python" "$WORK/bin/python3"
+
+# The fake python3 shadows the system one. A uv that isn't there sends the
+# script down its pip path, which is what this test checks.
+printf '#!/usr/bin/env bash\nexit 127\n' > "$WORK/bin/uv"; chmod +x "$WORK/bin/uv"
+export PATH="$WORK/bin:$PATH" PIP_LOG="$LOG"
+unset PIP_FAIL ENSUREPIP_FAIL PYTHON_BIN FUSION_VENV_REFRESH_DAYS
+
+make_venv() { # an installed venv: fake python + pip, marker for current requirements
+  rm -rf "$VENV"; mkdir -p "$VENV/bin"
+  cp "$WORK/fake-python" "$VENV/bin/python3"; cp "$WORK/fake-pip" "$VENV/bin/pip"
+  echo "3.13" > "$VENV/.python.version"
+  hash_of "$WORK/plugin/requirements.txt" > "$MARKER"
+  : > "$LOG"
+}
+age_marker() { touch -t 202001010000 "$MARKER"; }
+installed_with_upgrade() { grep -q -- "pip install --quiet --upgrade -r .*requirements.txt" "$LOG"; }
+pip_ran() { [ -s "$LOG" ]; }
+marker_is_fresh() { [ -f "$MARKER" ] && [ -z "$(find "$MARKER" -mmin +60)" ]; }
+
+echo "== a recent marker for the current requirements skips the install =="
+make_venv
+"$SETUP" >/dev/null 2>&1; rc=$?
+check "exits 0" test "$rc" -eq 0
+check "pip did not run" bash -c "! [ -s '$LOG' ]"
+
+echo "== a marker older than the refresh interval reinstalls with --upgrade =="
+make_venv; age_marker
+out=$("$SETUP" 2>&1); rc=$?
+check "exits 0" test "$rc" -eq 0
+check "dependencies were installed with --upgrade" installed_with_upgrade
+check "says it is refreshing" grep -q "Refreshing dependencies" <<<"$out"
+check "the marker was restamped" marker_is_fresh
+
+echo "== a requirements change installs with --upgrade =="
+make_venv
+echo "stale" > "$MARKER"
+"$SETUP" >/dev/null 2>&1; rc=$?
+check "exits 0" test "$rc" -eq 0
+check "dependencies were installed with --upgrade" installed_with_upgrade
+check "the marker matches the current requirements" test "$(cat "$MARKER")" = "$(hash_of "$WORK/plugin/requirements.txt")"
+
+echo "== FUSION_VENV_REFRESH_DAYS sets the interval =="
+make_venv
+touch -t "$(date -v-3d +%Y%m%d%H%M 2>/dev/null || date -d '3 days ago' +%Y%m%d%H%M)" "$MARKER"
+FUSION_VENV_REFRESH_DAYS=7 "$SETUP" >/dev/null 2>&1
+check "a 3-day-old marker is kept on a 7-day interval" bash -c "! [ -s '$LOG' ]"
+FUSION_VENV_REFRESH_DAYS=2 "$SETUP" >/dev/null 2>&1
+check "the same marker is refreshed on a 2-day interval" installed_with_upgrade
+
+echo "== a failed refresh keeps the venv and waits for the next interval =="
+make_venv; age_marker
+out=$(PIP_FAIL=1 "$SETUP" 2>&1); rc=$?
+check "exits 0" test "$rc" -eq 0
+check "pip was tried" pip_ran
+check "warns that it kept the current packages" grep -q "keeping the current packages" <<<"$out"
+check "the marker still matches the requirements" test "$(cat "$MARKER")" = "$(hash_of "$WORK/plugin/requirements.txt")"
+check "the marker was restamped, so the next run doesn't retry" marker_is_fresh
+
+echo "== a refresh that has to rebuild the venv doesn't keep the empty one =="
+make_venv; age_marker
+rm "$VENV/bin/pip"   # no pip, and ensurepip fails, so the script rebuilds the venv
+out=$(ENSUREPIP_FAIL=1 PIP_FAIL=1 "$SETUP" 2>&1); rc=$?
+check "exits non-zero" test "$rc" -ne 0
+check "doesn't claim it kept the current packages" bash -c '! grep -q "keeping the current packages" <<<"$1"' _ "$out"
+
+echo "== a failed install after a requirements change is still an error =="
+make_venv
+echo "stale" > "$MARKER"
+out=$(PIP_FAIL=1 "$SETUP" 2>&1); rc=$?
+check "exits 2" test "$rc" -eq 2
+check "reports the failed install" grep -q "Failed to" <<<"$out"
+check "the marker was not updated" test "$(cat "$MARKER")" = "stale"
+
+echo ""
+echo "== $PASS passed, $FAIL failed =="
+[ "$FAIL" -eq 0 ]

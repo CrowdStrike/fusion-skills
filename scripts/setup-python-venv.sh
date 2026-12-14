@@ -5,9 +5,12 @@ set -euo pipefail
 # Creates/updates the fusion-skills managed venv at ~/.cache/claude-code-fusion/venv.
 # uv-first (fast; uses the Python found on the system, never downloads one) with a
 # `python -m venv` fallback.
-# Idempotent: skips reinstall when requirements.txt is unchanged; rebuilds if the
-# venv's Python drifts out of the supported range. Installs from PyPI, or from
-# the package index in PIP_INDEX_URL (pip and uv) or UV_DEFAULT_INDEX (uv).
+# Idempotent: skips reinstall when requirements.txt is unchanged and the last
+# install is under FUSION_VENV_REFRESH_DAYS (7) old; rebuilds if the venv's Python
+# drifts out of the supported range. Installs with --upgrade, so the unpinned
+# crowdstrike-falconpy moves to its latest release on every install and refresh.
+# Installs from PyPI, or from the package index in PIP_INDEX_URL (pip and uv) or
+# UV_DEFAULT_INDEX (uv).
 
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -75,8 +78,19 @@ _create_venv() {
     echo "$version" > "$PYTHON_VERSION_FILE"
 }
 
+# A failed refresh leaves the installed packages in place, so keep using them:
+# restamp the marker (retry after the next interval) and exit 0. A failed first
+# install, requirements change, or rebuilt venv still falls through to the error.
+_refresh_failed() {
+    [[ "$refresh_only" == "true" ]] || return 0
+    touch "$REQUIREMENTS_HASH_FILE"
+    echo -e "${YELLOW}Couldn't $1; keeping the current packages and trying again in ${FUSION_VENV_REFRESH_DAYS} days.${NC}" >&2
+    _index_hint
+    exit 0
+}
+
 main() {
-    local python_bin
+    local python_bin refresh_only=false
     python_bin=$(find_compatible_python) || { print_install_instructions; exit 2; }
     local python_version
     python_version=$(_pd_get_python_version "$python_bin")
@@ -92,12 +106,15 @@ main() {
             else _create_venv "$python_bin"; fi
         fi
 
-        # Fast path: requirements unchanged -> nothing to do.
+        # Fast path: requirements unchanged and refreshed recently -> nothing to do.
         if [[ -f "$REQUIREMENTS_HASH_FILE" ]] && _check_venv_python_version; then
             local current_hash cached_hash
             current_hash=$(_calc_hash "$REQUIREMENTS_FILE")
             cached_hash=$(cat "$REQUIREMENTS_HASH_FILE")
-            [[ "$current_hash" == "$cached_hash" ]] && exit 0
+            if [[ "$current_hash" == "$cached_hash" ]]; then
+                _pd_marker_is_stale "$REQUIREMENTS_HASH_FILE" || exit 0
+                refresh_only=true
+            fi
         fi
     else
         echo -e "${YELLOW}Setting up the fusion-skills Python environment...${NC}"
@@ -105,7 +122,11 @@ main() {
         else _create_venv "$python_bin"; fi
     fi
 
-    echo "Installing dependencies from requirements.txt"
+    if [[ "$refresh_only" == "true" ]]; then
+        echo "Refreshing dependencies (last updated over ${FUSION_VENV_REFRESH_DAYS} days ago)"
+    else
+        echo "Installing dependencies from requirements.txt"
+    fi
     local install_success=false
 
     # uv install (fast), native TLS. uv ignores PIP_INDEX_URL, so pass it along
@@ -115,7 +136,7 @@ main() {
             export UV_DEFAULT_INDEX="$PIP_INDEX_URL"
         fi
         echo -e "${GREEN}[uv]${NC} Attempting fast install..."
-        if uv pip install --native-tls --quiet -r "$REQUIREMENTS_FILE" --python "$VENV_PYTHON_BIN" 2>/dev/null; then
+        if uv pip install --native-tls --quiet --upgrade -r "$REQUIREMENTS_FILE" --python "$VENV_PYTHON_BIN" 2>/dev/null; then
             install_success=true
         else
             echo -e "${YELLOW}[uv] install failed, falling back to pip${NC}" >&2
@@ -128,15 +149,17 @@ main() {
         if [[ ! -x "$VENV_PIP_BIN" ]]; then
             "$VENV_PYTHON_BIN" -m ensurepip --quiet 2>/dev/null || {
                 echo -e "${YELLOW}ensurepip failed, recreating venv with standard python${NC}" >&2
-                rm -rf "$VENV_DIR"; _create_venv "$python_bin"
+                rm -rf "$VENV_DIR"; _create_venv "$python_bin"; refresh_only=false
             }
         fi
-        "$VENV_PIP_BIN" install --quiet --upgrade pip || {
+        if ! "$VENV_PIP_BIN" install --quiet --upgrade pip; then
+            _refresh_failed "upgrade pip"
             echo -e "${RED}ERROR: Failed to upgrade pip${NC}" >&2; _index_hint; exit 2
-        }
-        "$VENV_PIP_BIN" install --quiet -r "$REQUIREMENTS_FILE" || {
+        fi
+        if ! "$VENV_PIP_BIN" install --quiet --upgrade -r "$REQUIREMENTS_FILE"; then
+            _refresh_failed "refresh dependencies"
             echo -e "${RED}ERROR: Failed to install dependencies from $REQUIREMENTS_FILE${NC}" >&2; _index_hint; exit 2
-        }
+        fi
     fi
 
     _calc_hash "$REQUIREMENTS_FILE" > "$REQUIREMENTS_HASH_FILE"
