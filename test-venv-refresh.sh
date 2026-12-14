@@ -7,7 +7,8 @@
 # requirement, so an install without --upgrade kept whatever FalconPy a venv got
 # on its first run. The script now installs with --upgrade and reinstalls once
 # the marker is older than FUSION_VENV_REFRESH_DAYS. A refresh that fails (no
-# network) keeps the working venv instead of failing every run.
+# network) keeps the working venv instead of failing every run. FalconPy is
+# force-reinstalled so a proxy block page fails the install rather than passing.
 #
 # This test is hermetic: the real setup-python-venv.sh runs against a fake HOME,
 # a fake python3 and a fake pip that log their arguments. A failing uv sends it
@@ -47,19 +48,30 @@ if [[ "$1 $2" == "-m venv" ]]; then mkdir -p "$3/bin"; cp "$0" "$3/bin/python3";
 if [[ "$1 $2" == "-m ensurepip" && -n "${ENSUREPIP_FAIL:-}" ]]; then exit 1; fi
 PY
 # A fake pip: logs its arguments, and fails when PIP_FAIL is set (no network).
+# INDEX_BLOCKED acts like a proxy block page: an install that the installed
+# packages already satisfy passes, and only a forced reinstall fails.
 cat > "$WORK/fake-pip" <<'PIP'
 #!/usr/bin/env bash
 echo "pip $*" >> "$PIP_LOG"
+[[ -n "${INDEX_BLOCKED:-}" && " $* " == *" --force-reinstall "* ]] && exit 1
 [[ -z "${PIP_FAIL:-}" ]]
 PIP
 chmod +x "$WORK/fake-python" "$WORK/fake-pip"
 cp "$WORK/fake-python" "$WORK/bin/python3"
 
-# The fake python3 shadows the system one. A uv that isn't there sends the
-# script down its pip path, which is what this test checks.
-printf '#!/usr/bin/env bash\nexit 127\n' > "$WORK/bin/uv"; chmod +x "$WORK/bin/uv"
+# The fake python3 shadows the system one. By default uv fails, which sends the
+# script down its pip path. UV_WORKS makes uv succeed (and log), and with
+# INDEX_BLOCKED only a uv install that reinstalls a package fails.
+cat > "$WORK/bin/uv" <<'UV'
+#!/usr/bin/env bash
+[[ -n "${UV_WORKS:-}" ]] || exit 127
+echo "uv $*" >> "$PIP_LOG"
+[[ -n "${INDEX_BLOCKED:-}" && " $* " == *" --reinstall-package "* ]] && exit 1
+exit 0
+UV
+chmod +x "$WORK/bin/uv"
 export PATH="$WORK/bin:$PATH" PIP_LOG="$LOG"
-unset PIP_FAIL ENSUREPIP_FAIL PYTHON_BIN FUSION_VENV_REFRESH_DAYS
+unset PIP_FAIL ENSUREPIP_FAIL INDEX_BLOCKED UV_WORKS PYTHON_BIN FUSION_VENV_REFRESH_DAYS
 
 make_venv() { # an installed venv: fake python + pip, marker for current requirements
   rm -rf "$VENV"; mkdir -p "$VENV/bin"
@@ -111,6 +123,29 @@ check "pip was tried" pip_ran
 check "warns that it kept the current packages" grep -q "keeping the current packages" <<<"$out"
 check "the marker still matches the requirements" test "$(cat "$MARKER")" = "$(hash_of "$WORK/plugin/requirements.txt")"
 check "the marker was restamped, so the next run doesn't retry" marker_is_fresh
+
+echo "== a refresh behind an index block page doesn't pass quietly (pip) =="
+make_venv; age_marker
+out=$(INDEX_BLOCKED=1 "$SETUP" 2>&1); rc=$?
+check "exits 0" test "$rc" -eq 0
+check "warns that it kept the current packages" grep -q "keeping the current packages" <<<"$out"
+check "points at the package mirror" grep -q "PIP_INDEX_URL" <<<"$out"
+
+echo "== a refresh behind an index block page doesn't pass quietly (uv) =="
+make_venv; age_marker
+out=$(UV_WORKS=1 INDEX_BLOCKED=1 "$SETUP" 2>&1); rc=$?
+check "exits 0" test "$rc" -eq 0
+check "uv reinstalled FalconPy" grep -q "uv pip install .*--reinstall-package crowdstrike-falconpy" "$LOG"
+check "falls back to pip" grep -q "^pip install" "$LOG"
+check "warns that it kept the current packages" grep -q "keeping the current packages" <<<"$out"
+
+echo "== a uv refresh with a reachable index succeeds without pip =="
+make_venv; age_marker
+out=$(UV_WORKS=1 "$SETUP" 2>&1); rc=$?
+check "exits 0" test "$rc" -eq 0
+check "pip didn't run" bash -c "! grep -q '^pip ' '$LOG'"
+check "doesn't warn" bash -c '! grep -q "keeping the current packages" <<<"$1"' _ "$out"
+check "the marker was restamped" marker_is_fresh
 
 echo "== a refresh that can't bootstrap pip keeps the working venv =="
 make_venv; age_marker

@@ -129,6 +129,12 @@ main() {
     fi
     local install_success=false
 
+    # Behind a proxy that answers the index with a block page, pip and uv read it
+    # as an index with no files, keep the installed FalconPy because it still
+    # satisfies the requirement, and exit 0. Reinstalling the unpinned package
+    # makes a blocked index fail the install instead of passing quietly.
+    local unpinned_pkg="crowdstrike-falconpy"
+
     # uv install (fast), native TLS. uv ignores PIP_INDEX_URL, so pass it along
     # when no uv index is set.
     if _has_uv; then
@@ -136,7 +142,7 @@ main() {
             export UV_DEFAULT_INDEX="$PIP_INDEX_URL"
         fi
         echo -e "${GREEN}[uv]${NC} Attempting fast install..."
-        if uv pip install --native-tls --quiet --upgrade -r "$REQUIREMENTS_FILE" --python "$VENV_PYTHON_BIN" 2>/dev/null; then
+        if uv pip install --native-tls --quiet --upgrade --reinstall-package "$unpinned_pkg" -r "$REQUIREMENTS_FILE" --python "$VENV_PYTHON_BIN" 2>/dev/null; then
             install_success=true
         else
             echo -e "${YELLOW}[uv] install failed, falling back to pip${NC}" >&2
@@ -157,7 +163,8 @@ main() {
             _refresh_failed "upgrade pip"
             echo -e "${RED}ERROR: Failed to upgrade pip${NC}" >&2; _index_hint; exit 2
         fi
-        if ! "$VENV_PIP_BIN" install --quiet --upgrade -r "$REQUIREMENTS_FILE"; then
+        if ! "$VENV_PIP_BIN" install --quiet --upgrade -r "$REQUIREMENTS_FILE" \
+            || ! "$VENV_PIP_BIN" install --quiet --upgrade --force-reinstall --no-deps "$unpinned_pkg"; then
             _refresh_failed "refresh dependencies"
             echo -e "${RED}ERROR: Failed to install dependencies from $REQUIREMENTS_FILE${NC}" >&2; _index_hint; exit 2
         fi
