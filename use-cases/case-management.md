@@ -89,14 +89,14 @@ actions:
       comment: ${data['note']}
 ```
 
-The comment takes markdown. Its optional `component_id` attaches it to one entity on the case, such as an event, detection, sensor, or file hash. When a workflow creates the case itself, pass `${data['CreateANewCase.id']}` as `case_id`. The action's only outputs are the comment's `id` and `created_timestamp`.
+The comment takes markdown. Its optional `component_id` attaches it to one entity on the case, such as an event, detection, sensor, or file hash. The comment then shows on the case's Entities tab rather than its Case tab, and a `component_id` that matches nothing on the case is still accepted without an error, so leave it out unless you have the entity's real ID. When a workflow creates the case itself, pass `${data['CreateANewCase.id']}` as `case_id`. The action's only outputs are the comment's `id` and `created_timestamp`.
 
 | Action | `id` | version_constraint |
 |--------|------|--------------------|
 | Add Comment to Case | `a16f4fdd1b244b0bfeecd47e25dbe0e0` | `~1` |
 | Create a new Case | `4918bf9d85ecc06388eca16543bdbbdc` | `~1` |
 
-Checked live: this workflow imported, released, and completed against a case a Create a new Case step had just made, and returned only `id` and `created_timestamp`. The comment shows under the case's Comments, and the description and modified time stay the same.
+Checked live: this workflow imported, released, and completed against a case a Create a new Case step had just made, and returned only `id` and `created_timestamp`. The comment shows under the case's Comments, and the description and modified time stay the same. The Entities-tab placement and the unmatched `component_id` were observed in the console.
 
 ## Linking a case to Event Search
 
