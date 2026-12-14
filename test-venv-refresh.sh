@@ -112,12 +112,36 @@ check "warns that it kept the current packages" grep -q "keeping the current pac
 check "the marker still matches the requirements" test "$(cat "$MARKER")" = "$(hash_of "$WORK/plugin/requirements.txt")"
 check "the marker was restamped, so the next run doesn't retry" marker_is_fresh
 
-echo "== a refresh that has to rebuild the venv doesn't keep the empty one =="
+echo "== a refresh that can't bootstrap pip keeps the working venv =="
 make_venv; age_marker
-rm "$VENV/bin/pip"   # no pip, and ensurepip fails, so the script rebuilds the venv
+rm "$VENV/bin/pip"   # no pip, and ensurepip fails
+touch "$VENV/installed-package"
 out=$(ENSUREPIP_FAIL=1 PIP_FAIL=1 "$SETUP" 2>&1); rc=$?
-check "exits non-zero" test "$rc" -ne 0
+check "exits 0" test "$rc" -eq 0
+check "the installed packages are still there" test -f "$VENV/installed-package"
+check "warns that it kept the current packages" grep -q "keeping the current packages" <<<"$out"
+check "the marker was restamped" marker_is_fresh
+
+echo "== a first install that can't bootstrap pip rebuilds the venv =="
+make_venv
+rm "$VENV/bin/pip"
+echo "stale" > "$MARKER"
+touch "$VENV/installed-package"
+out=$(ENSUREPIP_FAIL=1 PIP_FAIL=1 "$SETUP" 2>&1); rc=$?
+check "exits 2" test "$rc" -eq 2
+check "the old venv was replaced" test ! -f "$VENV/installed-package"
 check "doesn't claim it kept the current packages" bash -c '! grep -q "keeping the current packages" <<<"$1"' _ "$out"
+
+echo "== FUSION_VENV_REFRESH_DAYS=0 retries right after a failed refresh =="
+make_venv; age_marker
+out=$(PIP_FAIL=1 "$SETUP" 2>&1)
+check "the hint names the retry command" grep -q "FUSION_VENV_REFRESH_DAYS=0" <<<"$out"
+: > "$LOG"
+"$SETUP" >/dev/null 2>&1
+check "a plain rerun waits for the next interval" bash -c "! [ -s '$LOG' ]"
+FUSION_VENV_REFRESH_DAYS=0 "$SETUP" >/dev/null 2>&1; rc=$?
+check "exits 0" test "$rc" -eq 0
+check "dependencies were reinstalled with --upgrade" installed_with_upgrade
 
 echo "== a failed install after a requirements change is still an error =="
 make_venv

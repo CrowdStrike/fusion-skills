@@ -42,7 +42,7 @@ _calc_hash() {
 _has_uv() { command -v uv &>/dev/null; }
 
 _index_hint() {
-    echo "If your network blocks public PyPI, set PIP_INDEX_URL (or UV_DEFAULT_INDEX for uv) to your package mirror and run ${SCRIPT_DIR}/setup-python-venv.sh again." >&2
+    echo "If your network blocks public PyPI, set PIP_INDEX_URL (or UV_DEFAULT_INDEX for uv) to your package mirror and run FUSION_VENV_REFRESH_DAYS=0 ${SCRIPT_DIR}/setup-python-venv.sh to retry now." >&2
 }
 
 # Is the existing venv's Python still supported?
@@ -148,6 +148,7 @@ main() {
         echo "Installing with pip..."
         if [[ ! -x "$VENV_PIP_BIN" ]]; then
             "$VENV_PYTHON_BIN" -m ensurepip --quiet 2>/dev/null || {
+                _refresh_failed "bootstrap pip"
                 echo -e "${YELLOW}ensurepip failed, recreating venv with standard python${NC}" >&2
                 rm -rf "$VENV_DIR"; _create_venv "$python_bin"; refresh_only=false
             }
