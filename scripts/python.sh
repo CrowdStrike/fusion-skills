@@ -28,14 +28,27 @@ _requirements_hash() {
     fi
 }
 
-# The venv is current when its marker matches this plugin's requirements.txt.
-# A plugin update that changes a pin must reach venvs built before it, even on
-# clients that never run the SessionStart hook.
+# The venv is current when its marker matches this plugin's requirements.txt
+# and was written within the refresh interval. A plugin update that changes a
+# pin, and a new release of an unpinned dependency, must reach venvs built
+# before it, even on clients that never run the SessionStart hook.
 _venv_is_current() {
     [[ -x "$VENV_PYTHON_BIN" && -f "$INSTALLED_MARKER" ]] || return 1
+    _pd_marker_is_stale "$INSTALLED_MARKER" && return 1
     [[ -f "$REQUIREMENTS_FILE" ]] || return 0
     [[ "$(cat "$INSTALLED_MARKER")" == "$(_requirements_hash "$REQUIREMENTS_FILE")" ]]
 }
+
+# A venv setup in progress (another script started at the same moment) may be
+# reinstalling crowdstrike-falconpy, so wait for it before importing anything.
+# setup-python-venv.sh takes over a lock older than 10 minutes, so stop waiting
+# then too.
+SETUP_LOCK="${CACHE_DIR}/.venv-setup.lock"
+_waited=0
+while [[ -d "$SETUP_LOCK" && $_waited -lt 600 ]]; do
+    [[ $_waited -eq 0 ]] && echo "Waiting for the fusion-skills venv setup to finish..." >&2
+    sleep 1; _waited=$((_waited + 1))
+done
 
 if ! _venv_is_current; then
     # Normally the SessionStart hook builds the venv. If it hasn't (e.g. a bare
