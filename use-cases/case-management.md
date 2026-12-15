@@ -1,6 +1,6 @@
 ---
 name: case-management
-description: Automate Next-Gen SIEM case work in a Falcon Fusion workflow by running an Event Query for the relevant events and attaching them to a Case, with an optional Charlotte AI summary written back into the case
+description: Automate Next-Gen SIEM case work in a Falcon Fusion workflow by running an Event Query for the relevant events and attaching them to a Case, with an optional Charlotte AI summary written back into the case, and add notes to a case as comments
 source: https://www.reddit.com/r/crowdstrike/comments/1ugd5ec/20260626_workflow_wednesday_using_case_templates/
 example: skills/authoring/examples/tutorials/intro-cases-add-event.yaml
 skills: [authoring, deployment, execution]
@@ -54,6 +54,49 @@ The `id` and `version_constraint` values below are taken directly from the sourc
 The Charlotte AI LLM Completion action referenced in step 4 is **not** in the example YAML —
 discover its ID with `action_search.py` (Charlotte AI ships at a low semantic version, so expect
 `version_constraint: ~0`, but verify). Never invent an ID.
+
+## Adding a note to a case
+
+To add a note, finding, or status update to an existing case, use **Add Comment to Case**. Never use **Set case description** for it. Set case description replaces the whole field and has no version input, so reading the case and writing the description back with the note appended silently drops anything an analyst wrote in the meantime. A comment is added alongside the existing ones and leaves the description alone.
+
+```yaml
+trigger:
+  next:
+    - AddCommentToCase
+  name: On demand
+  type: On demand
+  parameters:
+    $schema: https://json-schema.org/draft-07/schema
+    properties:
+      case_id:
+        type: string
+        title: Case ID
+      note:
+        type: string
+        title: Note
+        description: The note to add, in markdown.
+    required:
+      - case_id
+      - note
+    type: object
+actions:
+  AddCommentToCase:
+    id: a16f4fdd1b244b0bfeecd47e25dbe0e0
+    name: Add Comment to Case
+    version_constraint: ~1
+    properties:
+      case_id: ${data['case_id']}
+      comment: ${data['note']}
+```
+
+The comment takes markdown. Its optional `component_id` attaches it to one entity on the case, such as an event, detection, sensor, or file hash. The comment then shows on the case's Entities tab rather than its Case tab, and a `component_id` that matches nothing on the case is still accepted without an error, so leave it out unless you have the entity's real ID. When a workflow creates the case itself, pass `${data['CreateANewCase.id']}` as `case_id`. The action's only outputs are the comment's `id` and `created_timestamp`.
+
+| Action | `id` | version_constraint |
+|--------|------|--------------------|
+| Add Comment to Case | `a16f4fdd1b244b0bfeecd47e25dbe0e0` | `~1` |
+| Create a new Case | `4918bf9d85ecc06388eca16543bdbbdc` | `~1` |
+
+Checked live: this workflow imported, released, and completed against a case a Create a new Case step had just made, and returned only `id` and `created_timestamp`. The comment shows under the case's Comments, and the description and modified time stay the same. The Entities-tab placement and the unmatched `component_id` were observed in the console.
 
 ## Linking a case to Event Search
 

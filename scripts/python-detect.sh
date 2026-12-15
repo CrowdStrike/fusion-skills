@@ -91,6 +91,19 @@ _pd_set_venv_bins() {
     fi
 }
 
+# How often the venv reinstalls its dependencies to pick up new releases of the
+# unpinned ones (crowdstrike-falconpy). FUSION_VENV_REFRESH_DAYS overrides it;
+# 0 refreshes on every run.
+FUSION_VENV_REFRESH_DAYS="${FUSION_VENV_REFRESH_DAYS:-7}"
+
+# True if the install marker is older than the refresh interval.
+_pd_marker_is_stale() {
+    local marker="$1"
+    [[ -f "$marker" ]] || return 1
+    [[ "$FUSION_VENV_REFRESH_DAYS" == "0" ]] && return 0
+    [[ -n "$(find "$marker" -mmin "+$((FUSION_VENV_REFRESH_DAYS * 1440))" 2>/dev/null)" ]]
+}
+
 # Echo a path to a compatible Python binary, or return 1 if none found.
 find_compatible_python() {
     local python_bin="" version="" platform

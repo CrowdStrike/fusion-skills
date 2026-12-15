@@ -6,7 +6,8 @@
 # used to leave a venv with a Python binary but no packages. python.sh only
 # checked for the binary, so every later run skipped the install and died with
 # "No module named 'falconpy'". It now also requires the marker that
-# setup-python-venv.sh writes after a successful install.
+# setup-python-venv.sh writes after a successful install, and treats a marker
+# older than the refresh interval as out of date so new FalconPy releases land.
 #
 # This test is hermetic: python.sh runs from a temp copy beside a stub
 # setup-python-venv.sh, against a fake HOME. No venv build, no network.
@@ -70,6 +71,35 @@ check "the script then ran in the venv" ran_in_venv
 echo "== a matching marker is not reinstalled again =="
 rm -f "$HOME/setup-ran"
 "$WORK/scripts/python.sh" script.py >/dev/null 2>&1
+check "setup-python-venv.sh did not run" test ! -f "$HOME/setup-ran"
+
+echo "== a matching marker older than the refresh interval triggers a reinstall =="
+rm -f "$HOME/setup-ran"
+touch -t 202001010000 "$VENV/.requirements.sha256"   # same hash, years old
+out=$("$WORK/scripts/python.sh" script.py 2>&1)
+check "setup-python-venv.sh ran" test -f "$HOME/setup-ran"
+check "the script then ran in the venv" ran_in_venv
+
+echo "== a marker inside a longer refresh interval is used as is =="
+rm -f "$HOME/setup-ran"
+touch -t "$(date -v-3d +%Y%m%d%H%M 2>/dev/null || date -d '3 days ago' +%Y%m%d%H%M)" "$VENV/.requirements.sha256"
+FUSION_VENV_REFRESH_DAYS=7 "$WORK/scripts/python.sh" script.py >/dev/null 2>&1
+check "a 3-day-old marker is not refreshed on a 7-day interval" test ! -f "$HOME/setup-ran"
+FUSION_VENV_REFRESH_DAYS=2 "$WORK/scripts/python.sh" script.py >/dev/null 2>&1
+check "the same marker is refreshed on a 2-day interval" test -f "$HOME/setup-ran"
+
+echo "== a current venv waits for a setup already in progress =="
+rm -f "$HOME/setup-ran"
+hash_of "$WORK/requirements.txt" > "$VENV/.requirements.sha256"
+LOCK="$HOME/.cache/claude-code-fusion/.venv-setup.lock"
+mkdir "$LOCK"
+"$WORK/scripts/python.sh" script.py > "$WORK/wait.out" 2>&1 & runner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q "Waiting for" "$WORK/wait.out" && break; sleep 0.2; done
+check "says it is waiting" grep -q "Waiting for the fusion-skills venv setup" "$WORK/wait.out"
+check "the script hasn't run while the lock is held" bash -c "! grep -q 'venv python ran' '$WORK/wait.out'"
+rmdir "$LOCK"
+wait "$runner"
+check "the script runs once the lock is free" grep -q "venv python ran" "$WORK/wait.out"
 check "setup-python-venv.sh did not run" test ! -f "$HOME/setup-ran"
 
 echo ""

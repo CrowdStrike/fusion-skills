@@ -83,8 +83,9 @@ work no matter where the script is launched from. No package install or
 symlink is required.
 
 Note: the FalconPy version is intentionally left unpinned in requirements so
-installs automatically receive the latest SDK updates. This module imports the
-classes lazily inside the client factories so a missing dependency surfaces
+installs automatically receive the latest SDK updates: the managed venv installs
+with --upgrade and refreshes weekly (scripts/setup-python-venv.sh). This module
+imports the classes lazily inside the client factories so a missing dependency surfaces
 only when a client is actually requested, not at import time.
 """
 

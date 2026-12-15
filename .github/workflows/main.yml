@@ -55,6 +55,7 @@ jobs:
           ./test-verdict-parser.sh
           ./test-bootstrap-symlink.sh
           ./test-python-wrapper.sh
+          ./test-venv-refresh.sh
 
   pytest:
     runs-on: ubuntu-latest
