@@ -39,13 +39,26 @@ MARKER="$VENV/.requirements.sha256"
 LOG="$WORK/pip.log"
 
 # A fake interpreter: reports 3.13, makes venvs, and logs any other call.
-# ENSUREPIP_FAIL makes `-m ensurepip` fail, as on a Python built without it.
+# A venv "has pip" when its bin/ holds a pip-installed file; `-m pip` then runs
+# the fake pip, and fails like real Python ("No module named pip") without it.
+# `-m ensurepip` adds pip, and rejects options real ensurepip doesn't have
+# (it has no --quiet). ENSUREPIP_FAIL makes it fail, as on a Python built
+# without it.
 cat > "$WORK/fake-python" <<'PY'
 #!/usr/bin/env bash
+bin="$(cd "$(dirname "$0")" && pwd)"
 if [[ "$1" == "--version" ]]; then echo "Python 3.13.1"; exit 0; fi
+if [[ "$1 $2" == "-m pip" ]]; then
+  [[ -f "$bin/pip-installed" ]] || { echo "No module named pip" >&2; exit 1; }
+  shift 2; exec "$FAKE_PIP" "$@"
+fi
 echo "python $*" >> "$PIP_LOG"
-if [[ "$1 $2" == "-m venv" ]]; then mkdir -p "$3/bin"; cp "$0" "$3/bin/python3"; exit 0; fi
-if [[ "$1 $2" == "-m ensurepip" && -n "${ENSUREPIP_FAIL:-}" ]]; then exit 1; fi
+if [[ "$1 $2" == "-m venv" ]]; then mkdir -p "$3/bin"; cp "$0" "$3/bin/python3"; touch "$3/bin/pip-installed"; exit 0; fi
+if [[ "$1 $2" == "-m ensurepip" ]]; then
+  [[ -n "${ENSUREPIP_FAIL:-}" ]] && exit 1
+  for a in "${@:3}"; do case "$a" in --upgrade|--default-pip|--altinstall) ;; *) echo "unrecognized arguments: $a" >&2; exit 2;; esac; done
+  touch "$bin/pip-installed"; exit 0
+fi
 PY
 # A fake pip: logs its arguments, and fails when PIP_FAIL is set (no network).
 # INDEX_BLOCKED acts like a proxy block page: an install that the installed
@@ -57,6 +70,7 @@ echo "pip $*" >> "$PIP_LOG"
 [[ -z "${PIP_FAIL:-}" ]]
 PIP
 chmod +x "$WORK/fake-python" "$WORK/fake-pip"
+export FAKE_PIP="$WORK/fake-pip"
 cp "$WORK/fake-python" "$WORK/bin/python3"
 
 # The fake python3 shadows the system one. By default uv fails, which sends the
@@ -75,7 +89,7 @@ unset PIP_FAIL ENSUREPIP_FAIL INDEX_BLOCKED UV_WORKS PYTHON_BIN FUSION_VENV_REFR
 
 make_venv() { # an installed venv: fake python + pip, marker for current requirements
   rm -rf "$VENV"; mkdir -p "$VENV/bin"
-  cp "$WORK/fake-python" "$VENV/bin/python3"; cp "$WORK/fake-pip" "$VENV/bin/pip"
+  cp "$WORK/fake-python" "$VENV/bin/python3"; touch "$VENV/bin/pip-installed"
   echo "3.13" > "$VENV/.python.version"
   hash_of "$WORK/plugin/requirements.txt" > "$MARKER"
   : > "$LOG"
@@ -147,9 +161,40 @@ check "pip didn't run" bash -c "! grep -q '^pip ' '$LOG'"
 check "doesn't warn" bash -c '! grep -q "keeping the current packages" <<<"$1"' _ "$out"
 check "the marker was restamped" marker_is_fresh
 
+echo "== a refresh in a venv without pip bootstraps it and installs =="
+make_venv; age_marker
+rm "$VENV/bin/pip-installed"   # a uv-built venv has no pip until ensurepip runs
+out=$("$SETUP" 2>&1); rc=$?
+check "exits 0" test "$rc" -eq 0
+check "ensurepip installed pip" test -f "$VENV/bin/pip-installed"
+check "dependencies were installed with --upgrade" installed_with_upgrade
+check "doesn't fall back to keeping the old packages" bash -c '! grep -q "keeping the current packages" <<<"$1"' _ "$out"
+
+echo "== a setup waits for one already in progress =="
+make_venv; age_marker
+LOCK="$HOME/.cache/claude-code-fusion/.venv-setup.lock"
+mkdir "$LOCK"
+"$SETUP" > "$WORK/waiter.out" 2>&1 & waiter=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q "Waiting for" "$WORK/waiter.out" && break; sleep 0.2; done
+check "says it is waiting" grep -q "Waiting for another fusion-skills venv setup" "$WORK/waiter.out"
+check "doesn't install while the lock is held" bash -c "! [ -s '$LOG' ]"
+touch "$MARKER"; rmdir "$LOCK"   # the other setup finishes and leaves a fresh marker
+wait "$waiter"; rc=$?
+check "exits 0 once the lock is free" test "$rc" -eq 0
+check "finds the venv current and doesn't reinstall" bash -c "! [ -s '$LOG' ]"
+check "releases the lock" test ! -d "$LOCK"
+
+echo "== a lock left by a killed setup is taken over =="
+make_venv; age_marker
+mkdir "$LOCK"; touch -t 202001010000 "$LOCK"
+"$SETUP" >/dev/null 2>&1; rc=$?
+check "exits 0" test "$rc" -eq 0
+check "dependencies were installed with --upgrade" installed_with_upgrade
+check "releases the lock" test ! -d "$LOCK"
+
 echo "== a refresh that can't bootstrap pip keeps the working venv =="
 make_venv; age_marker
-rm "$VENV/bin/pip"   # no pip, and ensurepip fails
+rm "$VENV/bin/pip-installed"   # no pip, and ensurepip fails
 touch "$VENV/installed-package"
 out=$(ENSUREPIP_FAIL=1 PIP_FAIL=1 "$SETUP" 2>&1); rc=$?
 check "exits 0" test "$rc" -eq 0
@@ -159,7 +204,7 @@ check "the marker was restamped" marker_is_fresh
 
 echo "== a first install that can't bootstrap pip rebuilds the venv =="
 make_venv
-rm "$VENV/bin/pip"
+rm "$VENV/bin/pip-installed"
 echo "stale" > "$MARKER"
 touch "$VENV/installed-package"
 out=$(ENSUREPIP_FAIL=1 PIP_FAIL=1 "$SETUP" 2>&1); rc=$?

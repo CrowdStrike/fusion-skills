@@ -89,8 +89,32 @@ _refresh_failed() {
     exit 0
 }
 
+# One setup at a time. Skill scripts often start in parallel, and a refresh
+# reinstalls crowdstrike-falconpy, so a second run importing it mid-reinstall
+# can crash. mkdir is atomic and works everywhere (macOS has no flock). A lock
+# older than 10 minutes was left by a killed run, so take it over.
+LOCK_DIR="${HOME}/.cache/claude-code-fusion/.venv-setup.lock"
+_acquire_lock() {
+    mkdir -p "$(dirname "$LOCK_DIR")"
+    local waited=0
+    until mkdir "$LOCK_DIR" 2>/dev/null; do
+        if [[ -n "$(find "$LOCK_DIR" -maxdepth 0 -mmin +10 2>/dev/null)" ]]; then
+            rmdir "$LOCK_DIR" 2>/dev/null || true
+            continue
+        fi
+        [[ $waited -eq 0 ]] && echo "Waiting for another fusion-skills venv setup to finish..." >&2
+        if (( waited >= 900 )); then
+            echo -e "${RED}ERROR: another venv setup has held ${LOCK_DIR} for 15 minutes. If no setup is running, delete it and try again.${NC}" >&2
+            exit 2
+        fi
+        sleep 1; waited=$((waited + 1))
+    done
+    trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+}
+
 main() {
     local python_bin refresh_only=false
+    _acquire_lock
     python_bin=$(find_compatible_python) || { print_install_instructions; exit 2; }
     local python_version
     python_version=$(_pd_get_python_version "$python_bin")
@@ -152,19 +176,21 @@ main() {
     # pip fallback (works everywhere).
     if [[ "$install_success" != "true" ]]; then
         echo "Installing with pip..."
-        if [[ ! -x "$VENV_PIP_BIN" ]]; then
-            "$VENV_PYTHON_BIN" -m ensurepip --quiet 2>/dev/null || {
+        # ensurepip installs pip3 and pip3.X but not always a bare pip, so check
+        # for and call pip through the venv's Python instead of a script name.
+        if ! "$VENV_PYTHON_BIN" -m pip --version >/dev/null 2>&1; then
+            "$VENV_PYTHON_BIN" -m ensurepip >/dev/null 2>&1 || {
                 _refresh_failed "bootstrap pip"
                 echo -e "${YELLOW}ensurepip failed, recreating venv with standard python${NC}" >&2
                 rm -rf "$VENV_DIR"; _create_venv "$python_bin"; refresh_only=false
             }
         fi
-        if ! "$VENV_PIP_BIN" install --quiet --upgrade pip; then
+        if ! "$VENV_PYTHON_BIN" -m pip install --quiet --upgrade pip; then
             _refresh_failed "upgrade pip"
             echo -e "${RED}ERROR: Failed to upgrade pip${NC}" >&2; _index_hint; exit 2
         fi
-        if ! "$VENV_PIP_BIN" install --quiet --upgrade -r "$REQUIREMENTS_FILE" \
-            || ! "$VENV_PIP_BIN" install --quiet --upgrade --force-reinstall --no-deps "$unpinned_pkg"; then
+        if ! "$VENV_PYTHON_BIN" -m pip install --quiet --upgrade -r "$REQUIREMENTS_FILE" \
+            || ! "$VENV_PYTHON_BIN" -m pip install --quiet --upgrade --force-reinstall --no-deps "$unpinned_pkg"; then
             _refresh_failed "refresh dependencies"
             echo -e "${RED}ERROR: Failed to install dependencies from $REQUIREMENTS_FILE${NC}" >&2; _index_hint; exit 2
         fi

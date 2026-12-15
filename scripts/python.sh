@@ -39,6 +39,17 @@ _venv_is_current() {
     [[ "$(cat "$INSTALLED_MARKER")" == "$(_requirements_hash "$REQUIREMENTS_FILE")" ]]
 }
 
+# A venv setup in progress (another script started at the same moment) may be
+# reinstalling crowdstrike-falconpy, so wait for it before importing anything.
+# setup-python-venv.sh takes over a lock older than 10 minutes, so stop waiting
+# then too.
+SETUP_LOCK="${CACHE_DIR}/.venv-setup.lock"
+_waited=0
+while [[ -d "$SETUP_LOCK" && $_waited -lt 600 ]]; do
+    [[ $_waited -eq 0 ]] && echo "Waiting for the fusion-skills venv setup to finish..." >&2
+    sleep 1; _waited=$((_waited + 1))
+done
+
 if ! _venv_is_current; then
     # Normally the SessionStart hook builds the venv. If it hasn't (e.g. a bare
     # invocation in a cloned repo where the plugin hook never fired), an

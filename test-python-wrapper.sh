@@ -88,6 +88,20 @@ check "a 3-day-old marker is not refreshed on a 7-day interval" test ! -f "$HOME
 FUSION_VENV_REFRESH_DAYS=2 "$WORK/scripts/python.sh" script.py >/dev/null 2>&1
 check "the same marker is refreshed on a 2-day interval" test -f "$HOME/setup-ran"
 
+echo "== a current venv waits for a setup already in progress =="
+rm -f "$HOME/setup-ran"
+hash_of "$WORK/requirements.txt" > "$VENV/.requirements.sha256"
+LOCK="$HOME/.cache/claude-code-fusion/.venv-setup.lock"
+mkdir "$LOCK"
+"$WORK/scripts/python.sh" script.py > "$WORK/wait.out" 2>&1 & runner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q "Waiting for" "$WORK/wait.out" && break; sleep 0.2; done
+check "says it is waiting" grep -q "Waiting for the fusion-skills venv setup" "$WORK/wait.out"
+check "the script hasn't run while the lock is held" bash -c "! grep -q 'venv python ran' '$WORK/wait.out'"
+rmdir "$LOCK"
+wait "$runner"
+check "the script runs once the lock is free" grep -q "venv python ran" "$WORK/wait.out"
+check "setup-python-venv.sh did not run" test ! -f "$HOME/setup-ran"
+
 echo ""
 echo "== $PASS passed, $FAIL failed =="
 [ "$FAIL" -eq 0 ]
