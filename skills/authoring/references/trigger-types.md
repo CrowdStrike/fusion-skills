@@ -176,6 +176,26 @@ cel_expression: "data['Trigger.Detection.Severity'] != null && data['Trigger.Det
 cel_expression: "data['Trigger.Detection.Severity'] == 'Critical'"
 ```
 
+When a request names more than two tiers ("Critical or High", "Medium", "Low"), give each tier its own path by chaining conditions through `else`. A single `>= 4` check with one else branch sends Medium down the Low path, and a `== 3` check with no else drops severity 1 and 2. End the chain with an `else` so Low and Informational still get handled:
+
+```yaml
+conditions:
+  severity_high_or_critical:
+    next:
+      - HighPath
+    cel_expression: data['Trigger.Detection.Severity'] >= 4
+    else:
+      - severity_medium
+  severity_medium:
+    next:
+      - MediumPath
+    cel_expression: data['Trigger.Detection.Severity'] == 3
+    else:
+      - LowPath
+```
+
+To give a case the detection's severity, pass `Trigger.Detection.Severity` straight to Create a new Case's `severity_level`. Both use the same 1-5 scale, so no mapping is needed: checked live, 1-5 each created a case with that `severity_level` (and a `severity` score of 10, 30, 50, 70, or 90). Any other value fails the case step with a 400 and the run ends `Failed`, so set a fixed value instead when the severity comes from somewhere that isn't 1-5.
+
 #### NG-SIEM detection (`event: Investigatable/NGSIEM`)
 
 The NG-SIEM trigger follows the same pin rule as EPP. Pinned to `~1` (the table
