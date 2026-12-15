@@ -28,7 +28,7 @@ to coordinate.
 | [export-query-results-csv](export-query-results-csv.md) | Export Event Query results to CSV and write them to a lookup file |
 | [human-in-the-loop-containment](human-in-the-loop-containment.md) | Gate device containment behind analyst approval on a high-severity detection |
 | [detection-deduplication](detection-deduplication.md) | Find and close duplicate Next-Gen SIEM detections with an Event Query dedup |
-| [case-management](case-management.md) | Query relevant events and attach them to a Next-Gen SIEM Case |
+| [case-management](case-management.md) | Query relevant events and attach them to a Next-Gen SIEM Case, and add notes as comments |
 | [identity-detection-response](identity-detection-response.md) | Respond to an Identity Protection detection: get user context, then resolve or notify |
 | [lookup-file-management](lookup-file-management.md) | Create/overwrite/append/update a lookup file from inside a workflow |
 | [notifications](notifications.md) | Send a workflow notification to a chat channel (e.g. Slack) |
