@@ -160,10 +160,19 @@ plugin action is marked Failed and the nodes after it are skipped. In a loop,
 that iteration ends as failed and never reaches a "not found" branch
 (`continue_on_partial_execution` only keeps the other iterations going). To
 handle the error, set `continue_on_error: true` on the action: the next node then
-runs, and the vendor's error body is in `<ActionLabel>.body` (for Okta,
-`body.errorCode` is `E0000007`). There's no status-code output, so branch on
-whether a success field is present, e.g. `data[?'OktaGetUser.body.id'].orValue('') != ''`.
-Verified live with Okta Get User with login, with and without `continue_on_error`.
+runs, and the run's error list has an entry for the action with the HTTP status as
+a number in `ErrorCode`.
+
+Okta plugin actions keep their long output path, the `Output path` line from
+`action_search.py --details`: `OktaGetUser.API_Integration.Custom_Okta.Okta_-_Get_User_with_login.body.id`.
+The short `OktaGetUser.body.id` fails release with code 2000. Reference only declared
+output fields: `body.errorCode` is in the error body at runtime, but release rejects
+a reference to it.
+
+A failed lookup sets `body.id` to `null`, and `orValue('')` doesn't replace a null,
+so `orValue('') != ''` is true for a user that doesn't exist. Compare with `null`
+instead. Branch three ways, so an auth error, a deleted config, or a rate limit
+isn't recorded as "not found":
 
 ```yaml
 OktaGetUser:
@@ -171,14 +180,37 @@ OktaGetUser:
     name: Okta - Get User with login
     continue_on_error: true        # a 404 would otherwise fail the iteration
     next:
-        - UserFound                # condition on body.id, else -> record skipped
+        - user_found
     properties:
         config_id: bb72f1a93d89473b8c0bd1a3317fb1a9  # per-CID; ask the user
         params:
             path:
                 Okta login: ${data['user_emails.#']}
     version_constraint: ~0
+
+# under conditions:
+user_found:
+    next:
+        - RevokeSessions
+    cel_expression: data[?'OktaGetUser.API_Integration.Custom_Okta.Okta_-_Get_User_with_login.body.id'].orValue(null) != null
+    display:
+        - Okta user found
+    else:
+        - user_not_found
+user_not_found:
+    next:
+        - RecordNotFound
+    cel_expression: data['Workflow.Execution.Errors'] != null && data['Workflow.Execution.Errors'].exists(e, e.SourceNodeID == 'OktaGetUser' && e.ErrorCode == 404)
+    display:
+        - Okta has no user with that login
+    else:
+        - RecordFailed                # 400 for a deleted config, 401/403 for credentials, 429 for a rate limit
 ```
+
+Verified live in a loop: an unknown login took the not-found path (`ErrorCode` 404,
+Okta `E0000007`), and a deleted config took the failed path (`ErrorCode` 400). Each
+iteration's `Workflow.Execution.Errors` held only that iteration's error, tagged with
+its `LoopIteration`, so an earlier failure doesn't leak into later items.
 
 ---
 
