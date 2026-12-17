@@ -276,6 +276,8 @@ loops:
 
 Two expression syntaxes are available. Prefer `cel_expression` (CEL) for new workflows; `expression` (FQL-style) is legacy.
 
+A condition's `display` must be a list, even with one label. The API rejects a plain string (`display: IOC type is IP`) with "import file must be a valid YAML file". A loop's `display` is a plain string.
+
 ### CEL expressions (`cel_expression`)
 
 For data comparisons, type checks, string matching:

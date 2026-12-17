@@ -756,6 +756,14 @@ def _validate_conditions(conditions, issues):
     for label, cond in conditions.items():
         if not isinstance(cond, dict):
             continue
+        display = cond.get("display")
+        if display is not None and not isinstance(display, list):
+            issues.append(
+                f"ERROR: Condition '{label}' has a 'display' that isn't a list. "
+                f"The API rejects it with \"import file must be a valid YAML "
+                f"file\". Write it as a list: 'display:' then '- {display}' on "
+                f"the next line."
+            )
         has_expression = bool(cond.get("cel_expression") or cond.get("expression"))
         has_else = bool(cond.get("else"))
         if has_else and not has_expression:
