@@ -847,6 +847,43 @@ conditions:
         issues = validate.structural_check(str(f))
         assert not any("has no match expression" in i for i in issues)
 
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_condition_display_string_fails(self, tmp_path, nested):
+        # The API rejects a condition whose display is a plain string with
+        # "import file must be a valid YAML file" (confirmed live, top level
+        # and inside a loop). It must be a list.
+        condition = """\
+  is_big:
+    next:
+      - Start
+    cel_expression: data['n'] > 5
+    display: N is big
+"""
+        if nested:
+            body = (
+                "loops:\n  MyLoop:\n    for:\n      input: items\n    actions:\n"
+                "      Start:\n        id: aabbccdd11223344aabbccdd11223344\n"
+                "        name: Print data\n    conditions:\n"
+                + "".join("    " + line + "\n" for line in condition.splitlines())
+            )
+        else:
+            body = "conditions:\n" + condition
+        f = tmp_path / "display_string.yaml"
+        f.write_text(VALID_WORKFLOW + body)
+        issues = validate.structural_check(str(f))
+        assert any(
+            i.startswith("ERROR") and "is_big" in i and "display" in i for i in issues
+        )
+
+    def test_condition_display_list_passes(self, tmp_path):
+        f = tmp_path / "display_list.yaml"
+        f.write_text(
+            VALID_WORKFLOW
+            + "conditions:\n  is_big:\n    next:\n      - Start\n"
+            "    cel_expression: data['n'] > 5\n    display:\n      - N is big\n"
+        )
+        assert not any("display" in i for i in validate.structural_check(str(f)))
+
     def test_loop_condition_without_default_or_expression_fails(self, tmp_path):
         # The same rule applies to conditions nested inside a loop.
         content = """\
